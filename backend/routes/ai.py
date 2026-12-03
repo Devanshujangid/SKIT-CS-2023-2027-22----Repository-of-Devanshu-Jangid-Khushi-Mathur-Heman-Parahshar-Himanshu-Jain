@@ -16,9 +16,13 @@ from google import genai
 from google.genai import types
 from starlette.concurrency import run_in_threadpool
 from services.recommendation_service import recommendation_service
-from services.assistant_guardrail import check_academic_scope
+from services.assistant_guardrail import check_academic_scope, check_context_window_safety
 from services.chat_stream_service import stream_chat_response
 from services.student_context import get_student_context
+from prompts.assistant import (
+    MODULE_2_ASSISTANT_BASE_INSTRUCTION,
+    build_conversational_context_prompt,
+)
 from database import (
     get_db,
     get_or_create_user,
@@ -68,6 +72,14 @@ class ChatRequest(BaseModel):
         min_length=2,
         max_length=2000,
         description="Student's question or learning topic.",
+    )
+    goal_context: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Optional goal evaluation telemetry (target_study_hours, studied_hours, status).",
+    )
+    rank_context: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Optional leaderboard standing telemetry (rank, xp_score, streak_days, primary_focus).",
     )
     stream: Optional[bool] = Field(
         default=True,
@@ -828,23 +840,15 @@ async def ai_chat(
             payload.stream,
         )
 
-        # Real-time streaming response (SSE)
-        if payload.stream:
-            return StreamingResponse(
-                stream_chat_response(message=message, clerk_id=clerk_id),
-                media_type="text/event-stream",
-                headers={
-                    "Cache-Control": "no-cache",
-                    "Connection": "keep-alive",
-                    "X-Accel-Buffering": "no",
-                },
-            )
-
         # ------------------------------------------------------------------
-        # Academic Syllabus Guardrail Check (Refuse non-academic queries)
+        # Academic Syllabus & Context-Window Guardrail Check
         # ------------------------------------------------------------------
-        # Fast path check immediately refuses obvious non-academic domains
-        guardrail_result = check_academic_scope(query=message)
+        # Validates both the message and any injected goal/rank telemetry
+        guardrail_result = check_context_window_safety(
+            query=message,
+            goal_context=payload.goal_context,
+            rank_context=payload.rank_context,
+        )
         if not guardrail_result.is_academic:
             logger.info(
                 "Non-academic query refused for user %s: %s (reason: %s)",
@@ -852,6 +856,27 @@ async def ai_chat(
                 message,
                 guardrail_result.refusal_reason,
             )
+            if payload.stream:
+                async def refusal_stream():
+                    refusal_payload = {
+                        "type": "refusal",
+                        "is_refused": True,
+                        "refusal_reason": guardrail_result.refusal_reason,
+                        "refusal_message": guardrail_result.refusal_message,
+                        "suggested_academic_topics": guardrail_result.suggested_academic_topics,
+                    }
+                    yield f"data: {json.dumps(refusal_payload)}\n\n"
+                    yield "data: [DONE]\n\n"
+
+                return StreamingResponse(
+                    refusal_stream(),
+                    media_type="text/event-stream",
+                    headers={
+                        "Cache-Control": "no-cache",
+                        "Connection": "keep-alive",
+                        "X-Accel-Buffering": "no",
+                    },
+                )
             return {
                 "success": False,
                 "is_refused": True,
@@ -861,6 +886,23 @@ async def ai_chat(
                 "recommendations": [],
                 "recommendation_count": 0,
             }
+
+        # Real-time streaming response (SSE)
+        if payload.stream:
+            return StreamingResponse(
+                stream_chat_response(
+                    message=message,
+                    clerk_id=clerk_id,
+                    goal_context=payload.goal_context,
+                    rank_context=payload.rank_context,
+                ),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "Connection": "keep-alive",
+                    "X-Accel-Buffering": "no",
+                },
+            )
                 # Fetch verified student personalization context.
         student_context = await run_in_threadpool(
             get_student_context,
@@ -911,6 +953,18 @@ async def ai_chat(
         Use accurate information and practical examples.
         Return valid JSON only.
         """
+        # Build isolated, sanitized prompt with optional goal/rank telemetry
+        user_prompt = build_conversational_context_prompt(
+            student_question=message,
+            goal_context=payload.goal_context or (student_context.get("goal_status") if isinstance(student_context, dict) else None),
+            rank_context=payload.rank_context or (student_context.get("leaderboard_rank") if isinstance(student_context, dict) else None),
+        )
+
+        system_instruction = (
+            f"{MODULE_2_ASSISTANT_BASE_INSTRUCTION}\n"
+            "Explain academic concepts, study goals, and syllabus progress in clear, student-friendly language.\n"
+            "Return valid JSON only."
+        )
 
         response_text = generate_gemini_response(
             prompt=user_prompt,
