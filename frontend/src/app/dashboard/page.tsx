@@ -45,6 +45,7 @@ import {
   GraduationCap,
   Star,
   X,
+  Flame,
 } from "lucide-react";
 
 interface StatCardProps {
@@ -53,6 +54,7 @@ interface StatCardProps {
   value: string;
   subtitle?: string;
   isLoading?: boolean;
+  iconContainerClass?: string;
 }
 
 interface UserProfileState {
@@ -453,6 +455,7 @@ export default function DashboardPage() {
   ]);
   const [hasPlan, setHasPlan] = useState<boolean>(true);
   const [userProfile, setUserProfile] = useState<UserProfileState | null>(null);
+  const [studyStreak, setStudyStreak] = useState<number>(0);
 
   // Live Plan Data State from GET /api/v1/plans
   const [schedule, setSchedule] = useState<ScheduleDay[]>(INITIAL_SAMPLE_SCHEDULE);
@@ -525,7 +528,12 @@ export default function DashboardPage() {
     try {
       const savedProfile = localStorage.getItem("slp_user_profile");
       if (savedProfile) {
-        setUserProfile(JSON.parse(savedProfile));
+        const parsed = JSON.parse(savedProfile);
+        setUserProfile(parsed);
+        const cachedStreak = extractStreakDays(parsed);
+        if (cachedStreak !== null) {
+          setStudyStreak(cachedStreak);
+        }
       }
     } catch (e) {
       console.error("Failed to load user profile from localStorage:", e);
@@ -1167,6 +1175,56 @@ export default function DashboardPage() {
     deriveClientWeakTopics();
   };
 
+  // Extract non-negative study streak days from backend profile or analytics payloads
+  function extractStreakDays(source: unknown): number | null {
+    if (!source || typeof source !== "object") return null;
+    const record = source as Record<string, unknown>;
+    const candidate =
+      record.streak_days ??
+      record.study_streak ??
+      record.current_streak ??
+      record.streak;
+    if (typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0) {
+      return Math.floor(candidate);
+    }
+    if (typeof candidate === "string" && candidate.trim() !== "") {
+      const parsed = Number(candidate);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return Math.floor(parsed);
+      }
+    }
+    return null;
+  }
+
+  // Fetch live profile (including streak if returned) from GET /api/v1/profile with Clerk JWT
+  const fetchUserProfile = async () => {
+    try {
+      const token = await getToken();
+      if (!token) return;
+
+      const response = await fetch(`${API_BASE_URL}/api/v1/profile`, {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (response.ok) {
+        const json = await response.json();
+        if (json.success && json.data) {
+          setUserProfile((prev) => ({ ...(prev || {}), ...json.data }));
+          const profileStreak = extractStreakDays(json.data);
+          if (profileStreak !== null) {
+            setStudyStreak(profileStreak);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("Could not fetch live student profile for dashboard:", err);
+    }
+  };
+
   // Fetch live goal tracking metrics from GET /api/v1/analytics/summary with Clerk JWT
   const fetchGoalMetrics = async () => {
     try {
@@ -1192,6 +1250,11 @@ export default function DashboardPage() {
             totalTasksCount: Number(ov.total_tasks_count ?? 0),
             missedTasksCount: Number(ov.missed_tasks_count ?? 0),
           });
+        }
+        const analyticsStreak =
+          extractStreakDays(data.overview) ?? extractStreakDays(data);
+        if (analyticsStreak !== null) {
+          setStudyStreak(analyticsStreak);
         }
       }
     } catch (err) {
@@ -1301,6 +1364,7 @@ export default function DashboardPage() {
   // Trigger live data fetch on mount & whenever auth is ready
   useEffect(() => {
     if (isAuthLoaded) {
+      fetchUserProfile();
       fetchPlans();
       fetchRecommendations();
       fetchAdaptiveStatus();
@@ -1570,7 +1634,7 @@ export default function DashboardPage() {
         )}
 
         {/* Profile Summary Stat Bar */}
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 print:gap-2">
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5 print:grid-cols-5 print:gap-2">
           <StatCard
             icon={<Clock className="h-6 w-6" />}
             title="Total Weekly Hours"
@@ -1594,6 +1658,13 @@ export default function DashboardPage() {
             title="Weekly Completion"
             value={`${weeklyProgressPercent}%`}
             subtitle={`${completedTasksCount} of ${totalTasksCount} tasks done`}
+          />
+          <StatCard
+            icon={<Flame className="h-6 w-6" />}
+            iconContainerClass="bg-gradient-to-br from-amber-50 to-orange-100 text-orange-600 border border-amber-200/70"
+            title="Study Streak"
+            value={`${studyStreak} ${studyStreak === 1 ? "Day" : "Days"}`}
+            subtitle={studyStreak > 0 ? "Keep the momentum!" : "Start your streak today"}
           />
         </section>
 
@@ -2172,10 +2243,10 @@ function PriorityBadge({ priority, isCompleted }: { priority: "high" | "medium" 
 }
 
 // Reusable Widget Component with Skeleton State Support
-function StatCard({ icon, title, value, subtitle, isLoading }: StatCardProps) {
+function StatCard({ icon, title, value, subtitle, isLoading, iconContainerClass }: StatCardProps) {
   if (isLoading) {
     return (
-      <div className="flex items-center gap-4 rounded-2xl bg-white p-6 shadow-sm animate-pulse print:hidden">
+      <div className="flex items-center gap-3.5 rounded-2xl bg-white p-5 shadow-sm animate-pulse print:hidden">
         <div className="h-12 w-12 rounded-lg bg-slate-200 shrink-0" />
         <div className="flex-1 space-y-2">
           <div className="h-4 w-24 rounded bg-slate-200" />
@@ -2187,14 +2258,18 @@ function StatCard({ icon, title, value, subtitle, isLoading }: StatCardProps) {
   }
 
   return (
-    <div className="flex items-center gap-4 rounded-2xl bg-white p-6 shadow-sm transition-all hover:shadow-md print:shadow-none print:border print:border-slate-200 print:p-3">
-      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 print:h-8 print:w-8">
+    <div className="flex items-center gap-3.5 rounded-2xl bg-white p-5 shadow-sm transition-all hover:shadow-md print:shadow-none print:border print:border-slate-200 print:p-3">
+      <div
+        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-lg print:h-8 print:w-8 ${
+          iconContainerClass || "bg-indigo-50 text-indigo-600"
+        }`}
+      >
         {icon}
       </div>
-      <div>
-        <p className="text-sm font-medium text-slate-500 print:text-xs">{title}</p>
-        <p className="text-xl font-bold text-slate-900 print:text-base">{value}</p>
-        {subtitle && <p className="mt-0.5 text-xs text-slate-400 print:text-[10px]">{subtitle}</p>}
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium text-slate-500 truncate print:text-xs">{title}</p>
+        <p className="text-xl font-bold text-slate-900 truncate print:text-base" title={value}>{value}</p>
+        {subtitle && <p className="mt-0.5 text-xs text-slate-400 truncate print:text-[10px]">{subtitle}</p>}
       </div>
     </div>
   );
@@ -2228,8 +2303,9 @@ function DashboardSkeleton({ onToggleLoading }: { onToggleLoading?: () => void }
           <div className="h-12 w-12 rounded-full bg-slate-200" />
         </header>
 
-        {/* 4-Card Metric Grid Skeleton */}
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {/* 5-Card Metric Grid Skeleton */}
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <StatCard title="" value="" isLoading={true} />
           <StatCard title="" value="" isLoading={true} />
           <StatCard title="" value="" isLoading={true} />
           <StatCard title="" value="" isLoading={true} />
