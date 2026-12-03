@@ -880,6 +880,12 @@ async def ai_chat(
 
         Personalization rules:
         - Use the student's goals when relevant.
+        - Use study_streak.current_streak to understand recent study consistency.
+        - If studied_today is false, do not assume the student studied today.
+        - Study streak is based on completed tasks' scheduled dates, not actual completion timestamps.
+        - If study_streak is null, treat study activity as unavailable.
+        - If upcoming_exams is null, treat exam dates as unavailable.
+        - Never invent exam names, exam dates, or days remaining.
         - Never invent a leaderboard rank.
         - Never claim a goal was achieved or failed without verified status.
         - If leaderboard_rank is null, treat rank as unavailable.

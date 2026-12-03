@@ -103,12 +103,23 @@ async def stream_chat_response(
         Verified student context:
         {context_json}
 
+        Personalization rules:
+        - Use the student's goals when relevant.
+        - Use the current study streak to understand study consistency.
+        - Do not assume the student studied today if studied_today is false.
+        - Study streak is based on completed tasks' scheduled dates,
+          not actual completion timestamps.
+        - If study_streak is null, treat study activity as unavailable.
+        - If upcoming_exams is null, treat exam dates as unavailable.
+        - Never invent exam names, dates, or days remaining.
+        - Never invent leaderboard rank or goal achievement status.
+
         Student's academic question:
         {message}
 
-Use the verified context only when relevant.
-Do not invent unavailable information.
-"""
+        Use verified context only when relevant.
+        Do not invent unavailable information.
+        """
 
         # 3. Synchronous stream consumption wrapped in worker thread for non-blocking FastAPI async generator
         def get_stream():
