@@ -26,7 +26,74 @@ import {
   Layers,
   AlertCircle,
   Wifi,
+  Loader2,
 } from "lucide-react";
+
+interface NotificationPreferences {
+  upcoming_exam_reminders: boolean;
+  task_deadline_alerts: boolean;
+  weak_topic_revision_nudges: boolean;
+  adaptive_schedule_updates: boolean;
+}
+
+const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  upcoming_exam_reminders: true,
+  task_deadline_alerts: true,
+  weak_topic_revision_nudges: true,
+  adaptive_schedule_updates: true,
+};
+
+const NOTIFICATION_TOGGLE_ITEMS: Array<{
+  key: keyof NotificationPreferences;
+  label: string;
+  description: string;
+}> = [
+  {
+    key: "upcoming_exam_reminders",
+    label: "Upcoming Exam Reminders",
+    description: "Receive proactive alerts ahead of scheduled exam dates and revision milestones.",
+  },
+  {
+    key: "task_deadline_alerts",
+    label: "Task Deadline Alerts",
+    description: "Get notified when daily study blocks or scheduled tasks are due soon.",
+  },
+  {
+    key: "weak_topic_revision_nudges",
+    label: "Weak-Topic Revision Nudges",
+    description: "Receive targeted revision nudges whenever diagnostics flag a study deficit.",
+  },
+  {
+    key: "adaptive_schedule_updates",
+    label: "Adaptive Schedule Updates",
+    description: "Stay informed when missed sessions are automatically re-balanced into future days.",
+  },
+];
+
+function mergeNotificationPreferences(raw: unknown): NotificationPreferences {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    upcoming_exam_reminders:
+      typeof obj.upcoming_exam_reminders === "boolean"
+        ? obj.upcoming_exam_reminders
+        : DEFAULT_NOTIFICATION_PREFERENCES.upcoming_exam_reminders,
+    task_deadline_alerts:
+      typeof obj.task_deadline_alerts === "boolean"
+        ? obj.task_deadline_alerts
+        : DEFAULT_NOTIFICATION_PREFERENCES.task_deadline_alerts,
+    weak_topic_revision_nudges:
+      typeof obj.weak_topic_revision_nudges === "boolean"
+        ? obj.weak_topic_revision_nudges
+        : DEFAULT_NOTIFICATION_PREFERENCES.weak_topic_revision_nudges,
+    adaptive_schedule_updates:
+      typeof obj.adaptive_schedule_updates === "boolean"
+        ? obj.adaptive_schedule_updates
+        : DEFAULT_NOTIFICATION_PREFERENCES.adaptive_schedule_updates,
+  };
+}
 
 export default function SettingsPage() {
   const { user } = useUser();
@@ -68,6 +135,9 @@ export default function SettingsPage() {
   // Notification toggles
   const [dailyDigest, setDailyDigest] = useState(true);
   const [missedSessionAlerts, setMissedSessionAlerts] = useState(true);
+  const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>(
+    DEFAULT_NOTIFICATION_PREFERENCES
+  );
 
   // Save feedback state
   const [isSaving, setIsSaving] = useState(false);
@@ -92,6 +162,9 @@ export default function SettingsPage() {
         }
         if (Array.isArray(parsed.subjects) && parsed.subjects.length > 0) {
           setSubjects(parsed.subjects);
+        }
+        if (parsed.notification_preferences) {
+          setNotificationPreferences(mergeNotificationPreferences(parsed.notification_preferences));
         }
       }
     } catch {
@@ -127,6 +200,9 @@ export default function SettingsPage() {
               }
               if (Array.isArray(data.subjects) && data.subjects.length > 0) {
                 setSubjects(data.subjects);
+              }
+              if (data.notification_preferences) {
+                setNotificationPreferences(mergeNotificationPreferences(data.notification_preferences));
               }
               setIsLiveConnected(true);
             }
@@ -172,65 +248,100 @@ export default function SettingsPage() {
     }
   };
 
-  // Wire settings to Heman's live POST /api/v1/profile endpoint
+  const toggleNotificationPreference = (key: keyof NotificationPreferences) => {
+    setNotificationPreferences((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
+
+  // Wire settings to backend PATCH /api/v1/profile (with POST /api/v1/profile fallback)
   const handleSave = async () => {
     setIsSaving(true);
     setSaveError(null);
     setSaveSuccess(false);
 
+    const parsedHours = Number(dailyHours);
+    const safeHours = Number.isFinite(parsedHours) && parsedHours > 0 ? parsedHours : 4;
+
     const payload = {
       email: user?.primaryEmailAddress?.emailAddress || user?.emailAddresses?.[0]?.emailAddress || undefined,
       semester: Number(semester),
-      study_hours_per_day: Number(dailyHours),
+      study_hours_per_day: safeHours,
       goals: targetGoal,
       subjects: subjects,
+      notification_preferences: notificationPreferences,
     };
 
-    // Keep localStorage in sync for fast local queries
+    // Keep localStorage in sync while preserving unrelated fields (such as exam_dates)
     try {
-      localStorage.setItem("slp_user_profile", JSON.stringify({
-        ...payload,
-        maxConsecutiveHours,
-        sessionPacing,
-        selectedTimeSlots,
-        enforceStrictCeiling,
-        enableSub50Diagnostic,
-        forwardOnlyCatchup,
-        deficitThresholdMins,
-        cosineSimilarityCutoff,
-        dailyDigest,
-        missedSessionAlerts,
-      }));
+      const existingRaw = localStorage.getItem("slp_user_profile");
+      const existingParsed = existingRaw ? JSON.parse(existingRaw) : {};
+      localStorage.setItem(
+        "slp_user_profile",
+        JSON.stringify({
+          ...(typeof existingParsed === "object" && existingParsed !== null ? existingParsed : {}),
+          ...payload,
+          maxConsecutiveHours,
+          sessionPacing,
+          selectedTimeSlots,
+          enforceStrictCeiling,
+          enableSub50Diagnostic,
+          forwardOnlyCatchup,
+          deficitThresholdMins,
+          cosineSimilarityCutoff,
+          dailyDigest,
+          missedSessionAlerts,
+        })
+      );
     } catch {
       // Local storage write skipped
     }
 
     try {
       const token = await getToken();
+      if (!token) {
+        throw new Error("Clerk authentication token unavailable. Please sign in again.");
+      }
 
-      const response = await fetch(`${API_BASE_URL}/api/v1/profile`, {
-        method: "POST",
+      const requestInit = (method: "PATCH" | "POST"): RequestInit => ({
+        method,
         headers: {
           "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(payload),
       });
 
+      let response = await fetch(`${API_BASE_URL}/api/v1/profile`, requestInit("PATCH"));
+      if (response.status === 405 || response.status === 404) {
+        response = await fetch(`${API_BASE_URL}/api/v1/profile`, requestInit("POST"));
+      }
+
       if (!response.ok) {
         const errorText = await response.text();
-        throw new Error(`Server returned ${response.status}: ${errorText || "Failed to persist profile"}`);
+        let detail = `Server returned ${response.status}`;
+        try {
+          const parsedErr = JSON.parse(errorText);
+          if (parsedErr.detail) detail = String(parsedErr.detail);
+        } catch {
+          if (errorText) detail = errorText;
+        }
+        throw new Error(detail);
       }
 
       setIsLiveConnected(true);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 4500);
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : "Failed to persist preferences to the server. Changes cached locally.";
       console.warn("Live API save failed, cached locally:", err);
-      // If server is offline or unreachable, show informed warning
-      setSaveSuccess(true); // Still saved locally
+      setSaveError(message);
+      setSaveSuccess(false);
       setIsLiveConnected(false);
-      setTimeout(() => setSaveSuccess(false), 4500);
     } finally {
       setIsSaving(false);
     }
@@ -276,7 +387,7 @@ export default function SettingsPage() {
             >
               {isSaving ? (
                 <>
-                  <RefreshCw className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                   <span>Saving to DB...</span>
                 </>
               ) : (
@@ -306,12 +417,12 @@ export default function SettingsPage() {
 
         {/* Save Error Alert */}
         {saveError && (
-          <div className="flex items-center justify-between rounded-2xl bg-amber-50 border border-amber-200 p-4 text-amber-800 text-sm shadow-xs animate-in fade-in duration-200">
+          <div className="flex items-center justify-between rounded-2xl bg-rose-50 border border-rose-200 p-4 text-rose-800 text-sm shadow-xs animate-in fade-in duration-200">
             <div className="flex items-center gap-2.5">
-              <AlertCircle className="h-5 w-5 text-amber-600 shrink-0" />
-              <span>{saveError}</span>
+              <AlertCircle className="h-5 w-5 text-rose-600 shrink-0" />
+              <span className="font-medium">{saveError}</span>
             </div>
-            <button onClick={() => setSaveError(null)} className="text-amber-600 hover:text-amber-800">
+            <button onClick={() => setSaveError(null)} className="text-rose-600 hover:text-rose-800 cursor-pointer">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -441,16 +552,56 @@ export default function SettingsPage() {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
-                  Academic Milestones & Goals
-                </label>
-                <textarea
-                  rows={2}
-                  value={targetGoal}
-                  onChange={(e) => setTargetGoal(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-                />
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <div className="lg:col-span-2">
+                  <label
+                    htmlFor="primary-academic-goals"
+                    className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2"
+                  >
+                    Primary Academic Goals
+                  </label>
+                  <textarea
+                    id="primary-academic-goals"
+                    rows={3}
+                    value={targetGoal}
+                    onChange={(e) => setTargetGoal(e.target.value)}
+                    placeholder="e.g., Maintain 9.0 CGPA and build strong Operating Systems & DSA fundamentals"
+                    className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Guides AI study plan prioritization and goal-tracking benchmarks.
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="daily-study-hours-input"
+                    className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2"
+                  >
+                    Daily Study Hours
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="daily-study-hours-input"
+                      type="number"
+                      min="0.5"
+                      max="18"
+                      step="0.5"
+                      value={dailyHours}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        setDailyHours(Number.isFinite(val) ? val : 0.5);
+                      }}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 pr-16 text-sm font-semibold text-slate-900 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                    />
+                    <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-medium text-slate-400">
+                      hrs / day
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    Synced with your Study Capacity ceiling ({dailyHours} hrs/day).
+                  </p>
+                </div>
               </div>
 
               {/* Enrolled Subjects Tag List */}
@@ -867,7 +1018,7 @@ export default function SettingsPage() {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-black transition-colors cursor-pointer disabled:opacity-50"
               >
                 {isSaving ? (
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Save className="h-3.5 w-3.5" />
                 )}
@@ -875,6 +1026,102 @@ export default function SettingsPage() {
               </button>
             </div>
           </div>
+        )}
+
+        {/* Dedicated Notification Preferences Card */}
+        {(activeTab === "profile" || activeTab === "notifications") && (
+          <section className="rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-xs space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Bell className="h-5 w-5 text-indigo-600" />
+                  <h2 className="text-lg font-bold text-slate-900">Notification Preferences</h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Control which automated reminders, revision nudges, and schedule alerts are sent to you.
+                </p>
+              </div>
+              <span className="self-start sm:self-auto rounded-md bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 border border-indigo-200">
+                {Object.values(notificationPreferences).filter(Boolean).length} of {NOTIFICATION_TOGGLE_ITEMS.length} Active
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-100">
+              {NOTIFICATION_TOGGLE_ITEMS.map((item, idx) => {
+                const isEnabled = notificationPreferences[item.key];
+                return (
+                  <div
+                    key={item.key}
+                    className={`flex items-center justify-between gap-4 ${idx === 0 ? "pb-4" : "py-4"} ${
+                      idx === NOTIFICATION_TOGGLE_ITEMS.length - 1 ? "pb-0" : ""
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-slate-900">{item.label}</h3>
+                      <p className="text-xs text-slate-500 mt-0.5">{item.description}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={isEnabled}
+                      aria-label={item.label}
+                      onClick={() => toggleNotificationPreference(item.key)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 ${
+                        isEnabled ? "bg-indigo-600" : "bg-slate-200"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-md transition duration-200 ease-in-out ${
+                          isEnabled ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-h-[20px] text-xs">
+                {saveSuccess && (
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span>Goals &amp; notification preferences saved.</span>
+                  </span>
+                )}
+                {saveError && (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-rose-700">
+                    <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                    <span>{saveError}</span>
+                  </span>
+                )}
+                {!saveSuccess && !saveError && (
+                  <span className="text-slate-400">
+                    {isLoadingProfile ? "Syncing profile settings..." : "Changes sync with your student profile."}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={isSaving}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isSaving ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Saving Preferences...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4" />
+                    <span>Save Goals &amp; Notifications</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </section>
         )}
 
       </div>

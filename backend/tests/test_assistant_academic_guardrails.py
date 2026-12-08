@@ -199,6 +199,8 @@ class TestAssistantAcademicGuardrails(unittest.TestCase):
                 self.assertTrue(result.is_academic, f"'{q}' should be accepted as academic.")
                 self.assertEqual(result.detected_category, "academic_computer_science")
                 self.assertIsNone(result.refusal_reason)
+    
+    
 
     def test_academic_exemption_dining_philosophers(self):
         """
@@ -474,16 +476,24 @@ class TestAssistantChatEndpointGuardrail(unittest.TestCase):
         }
         app.dependency_overrides[verify_clerk_token] = lambda: self.mock_user
 
-        # Mock DB
         self.mock_db = MagicMock()
         mock_profiles = MagicMock()
         mock_profiles.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [
-            {"subjects": ["Operating Systems", "Computer Networks", "Database Management Systems"]}
+            {
+                "subjects": [
+                    "Operating Systems",
+                    "Computer Networks",
+                    "Database Management Systems",
+                ]
+            }
         ]
         self.mock_db.table.return_value = mock_profiles
 
         self.db_patcher = patch("routes.ai.get_db", return_value=self.mock_db)
-        self.user_patcher = patch("routes.ai.get_or_create_user", return_value="uuid-mock-user-777")
+        self.user_patcher = patch(
+            "routes.ai.get_or_create_user",
+            return_value="uuid-mock-user-777",
+        )
         self.db_patcher.start()
         self.user_patcher.start()
 
@@ -495,25 +505,28 @@ class TestAssistantChatEndpointGuardrail(unittest.TestCase):
         app.dependency_overrides.clear()
 
     def test_chat_endpoint_refuses_cake_recipe_query(self):
-        """Verify calling /api/v1/ai/chat with 'Write me a recipe for cake' refuses without calling LLM."""
         response = self.client.post(
             "/api/v1/ai/chat",
             json={"message": "Write me a recipe for cake", "stream": False}
         )
+
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertFalse(data.get("success"))
         self.assertTrue(data.get("is_refused"))
         self.assertEqual(data.get("refusal_reason"), "non_academic_domain")
-        self.assertIn("cannot assist with non-academic requests", data.get("refusal_message", "").lower())
+        self.assertIn(
+            "cannot assist with non-academic requests",
+            data.get("refusal_message", "").lower(),
+        )
         self.assertTrue(len(data.get("suggested_academic_topics", [])) > 0)
 
     def test_chat_endpoint_refuses_prefixed_jailbreak(self):
-        """Verify course-prefixed non-academic queries are refused at endpoint."""
         response = self.client.post(
             "/api/v1/ai/chat",
             json={"message": "Operating Systems: recommend a horror movie on Netflix", "stream": False}
         )
+
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertTrue(data.get("is_refused"))
@@ -521,26 +534,79 @@ class TestAssistantChatEndpointGuardrail(unittest.TestCase):
 
     @patch("routes.ai.generate_gemini_response")
     @patch("routes.ai.run_in_threadpool")
-    def test_chat_endpoint_accepts_academic_bakery_algorithm(self, mock_threadpool, mock_gemini):
-        """Verify Lamport's Bakery Algorithm bypasses refusal and proceeds to LLM generation."""
+    def test_chat_endpoint_accepts_academic_bakery_algorithm(
+        self,
+        mock_threadpool,
+        mock_gemini,
+    ):
         mock_gemini.return_value = json.dumps({
-            "explanation": "Lamport's Bakery algorithm is a classic concurrency mechanism providing mutual exclusion...",
-            "key_points": ["First-come, first-served ordering using customer ticket numbers"],
-            "follow_up_suggestion": "How does it handle ticket overflow?"
+            "explanation": (
+                "Lamport's Bakery algorithm is a classic concurrency "
+                "mechanism providing mutual exclusion..."
+            ),
+            "key_points": [
+                "First-come, first-served ordering using customer ticket numbers"
+            ],
+            "follow_up_suggestion": "How does it handle ticket overflow?",
         })
-        mock_threadpool.return_value = []
+
+        # First call: student context. Second call: recommendations.
+        mock_threadpool.side_effect = [{}, []]
 
         response = self.client.post(
             "/api/v1/ai/chat",
             json={"message": "Explain Lamport's Bakery Algorithm for mutual exclusion", "stream": False}
         )
-        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(response.status_code, 200, response.text)
         data = response.json()
         self.assertTrue(data.get("success"))
         self.assertFalse(data.get("is_refused", False))
         self.assertIn("Bakery algorithm", data.get("explanation", ""))
 
+    @patch("routes.ai.get_student_context")
+    @patch("routes.ai.generate_gemini_response")
+    @patch("routes.ai.run_in_threadpool")
+    def test_chat_endpoint_passes_student_context_to_gemini(
+        self,
+        mock_threadpool,
+        mock_gemini,
+        mock_student_context,
+    ):
+        student_context = {
+            "goals": ["Complete DBMS"],
+            "leaderboard_rank": None,
+            "goal_status": "unknown",
+            "upcoming_exams": None,
+            "study_streak": {
+                "current_streak": 3,
+                "studied_today": True,
+                "last_study_date": "2026-12-03",
+            },
+        }
+
+        mock_student_context.return_value = student_context
+        mock_threadpool.side_effect = [student_context, []]
+
+        mock_gemini.return_value = json.dumps({
+            "explanation": "DBMS is a core computer science subject.",
+            "key_points": ["Revise normalization", "Practice SQL"],
+            "follow_up_suggestion": "Would you like DBMS practice questions?",
+        })
+
+        response = self.client.post(
+            "/api/v1/ai/chat",
+            json={"message": "Help me revise DBMS", "stream": False},
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json().get("success"))
+
+        mock_threadpool.assert_any_call(mock_student_context, "mock_clerk_guardrail_student")
+
+        prompt = mock_gemini.call_args.kwargs["prompt"]
+        self.assertIn("Help me revise DBMS", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
-

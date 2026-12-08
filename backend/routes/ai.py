@@ -909,6 +909,50 @@ async def ai_chat(
             clerk_id,
         )
 
+        context_json = json.dumps(
+            student_context,
+            ensure_ascii=False,
+        )
+        # Generate the topic explanation using existing Gemini logic.
+        user_prompt = f"""
+        Answer the student's learning question clearly.
+
+        Verified student context:
+        {context_json}
+
+        Personalization rules:
+        - Use the student's goals when relevant.
+        - Use study_streak.current_streak to understand recent study consistency.
+        - If studied_today is false, do not assume the student studied today.
+        - Study streak is based on completed tasks' scheduled dates, not actual completion timestamps.
+        - If study_streak is null, treat study activity as unavailable.
+        - If upcoming_exams is null, treat exam dates as unavailable.
+        - Never invent exam names, exam dates, or days remaining.
+        - Never invent a leaderboard rank.
+        - Never claim a goal was achieved or failed without verified status.
+        - If leaderboard_rank is null, treat rank as unavailable.
+        - If goal_status is unknown, treat achievement status as unavailable.
+
+        Student question:
+        {message}
+
+        Return valid JSON only, using this structure:
+        {{
+            "explanation": "Detailed but easy-to-understand explanation",
+            "key_points": [
+                "Important point 1",
+                "Important point 2"
+            ],
+            "follow_up_suggestion": "A useful next question to explore"
+        }}
+        """
+
+        system_instruction = """
+        You are the AI learning assistant of Smart Learning Planner.
+        Explain academic concepts in simple, student-friendly language.
+        Use accurate information and practical examples.
+        Return valid JSON only.
+        """
         # Build isolated, sanitized prompt with optional goal/rank telemetry
         user_prompt = build_conversational_context_prompt(
             student_question=message,
