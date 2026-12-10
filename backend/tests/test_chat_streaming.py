@@ -109,6 +109,58 @@ class TestChatStreaming(unittest.TestCase):
         # Completion signal
         self.assertEqual(collected_events[-1].strip(), "data: [DONE]")
 
+    
+    @patch(
+        "services.chat_stream_service.get_student_context",
+        return_value={
+            "goals": ["Complete DBMS"],
+            "leaderboard_rank": None,
+            "goal_status": "unknown",
+            "upcoming_exams": None,
+            "study_streak": {
+                "current_streak": 3,
+                "studied_today": True,
+                "last_study_date": "2026-12-03",
+            },
+        },
+    )
+    @patch(
+        "services.chat_stream_service.run_in_threadpool",
+        side_effect=immediate_threadpool,
+    )
+    def test_student_context_is_passed_to_gemini(
+        self,
+        mock_threadpool,
+        mock_student_context,
+    ):
+        mock_client = MagicMock()
+        mock_client.models.generate_content_stream.return_value = [
+            MagicMock(text="Keep revising DBMS.")
+        ]
+
+        agen = stream_chat_response(
+            message="Help me revise DBMS",
+            clerk_id=self.clerk_id,
+            gemini_client=mock_client,
+            target_model="gemini-test",
+        )
+
+        collect_async_gen(agen)
+
+        mock_student_context.assert_called_once_with(self.clerk_id)
+
+        generation_call = (
+            mock_client.models.generate_content_stream.call_args
+        )
+
+        prompt = generation_call.kwargs["contents"]
+
+        self.assertIn("Complete DBMS", prompt)
+        self.assertIn("current_streak", prompt)
+        self.assertIn('"current_streak": 3', prompt)
+        self.assertIn("upcoming_exams", prompt)
+        self.assertIn("Help me revise DBMS", prompt)
+
     def test_stream_chat_refusal_for_non_academic_query(self):
         agen = stream_chat_response(
             message="Who won the IPL cricket match yesterday?",

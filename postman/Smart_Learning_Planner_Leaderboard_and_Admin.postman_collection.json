@@ -11,7 +11,8 @@
     { "key": "adminToken", "value": "mock_admin_clerk_token", "type": "string" },
     { "key": "studentId", "value": "11111111-1111-1111-1111-111111111111", "type": "string" },
     { "key": "resourceId", "value": "55555555-5555-5555-5555-555555555555", "type": "string" },
-    { "key": "subjectId", "value": "88888888-8888-8888-8888-888888888888", "type": "string" }
+    { "key": "subjectId", "value": "88888888-8888-8888-8888-888888888888", "type": "string" },
+    { "key": "taskId", "value": "99999999-9999-9999-9999-999999999999", "type": "string" }
   ],
   "item": [
     {
@@ -183,6 +184,109 @@
             "method": "POST",
             "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
             "url": { "raw": "{{baseUrl}}/api/v1/admin/leaderboard/refresh?dry_run=true", "host": ["{{baseUrl}}"], "path": ["api", "v1", "admin", "leaderboard", "refresh"], "query": [{ "key": "dry_run", "value": "true" }] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Resource Search & Discovery",
+      "item": [
+        {
+          "name": "GET /api/v1/resources/search",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{authToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/resources/search?query=operating%20systems&top_n=5",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "resources", "search"],
+              "query": [
+                { "key": "query", "value": "operating systems" },
+                { "key": "top_n", "value": "5" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/resources",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{authToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/resources?category=book&subject=Operating%20Systems&limit=20&offset=0",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "resources"],
+              "query": [
+                { "key": "category", "value": "book" },
+                { "key": "subject", "value": "Operating Systems" },
+                { "key": "limit", "value": "20" },
+                { "key": "offset", "value": "0" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/recommendations",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{authToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/recommendations",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "recommendations"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Progress Tracking",
+      "item": [
+        {
+          "name": "PATCH /api/v1/tasks/{id}/status",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{authToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n  \"status\": \"completed\"\n}" },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/tasks/{{taskId}}/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "tasks", "{{taskId}}", "status"]
+            }
+          }
+        },
+        {
+          "name": "POST /api/v1/tasks/{id}/session",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{authToken}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"started_at\": \"2026-12-08T10:00:00Z\",\n  \"ended_at\": \"2026-12-08T11:30:00Z\",\n  \"focus_rating\": 5,\n  \"notes\": \"Completed deadlock avoidance exercises\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/tasks/{{taskId}}/session",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "tasks", "{{taskId}}", "session"]
+            }
+          }
+        },
+        {
+          "name": "GET /api/v1/analytics/summary",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{authToken}}" }],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/analytics/summary",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "v1", "analytics", "summary"]
+            }
           }
         }
       ]

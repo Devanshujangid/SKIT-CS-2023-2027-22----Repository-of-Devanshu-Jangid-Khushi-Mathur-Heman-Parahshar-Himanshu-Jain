@@ -11,6 +11,7 @@ Validates updates to:
 import re
 from datetime import date
 from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
@@ -343,12 +344,125 @@ class PasswordUpdateSchema(BaseModel):
 
 
 # ===========================================================================
-# 4. Notifications & Telemetry Toggles Schema
+# 4. Exam Dates & Assessment Schedule Schemas
 # ===========================================================================
 
-class NotificationSettingsSchema(BaseModel):
+ExamType = Literal["midterm", "final", "quiz", "practical", "competitive"]
+
+
+class ExamDateItemSchema(BaseModel):
     """
-    Validates student notification preferences and reminder intervals.
+    Validates a single upcoming exam entry for a subject.
+    """
+    subject_name: str = Field(
+        ...,
+        min_length=2,
+        max_length=120,
+        description="Name of the subject or course for the exam",
+    )
+    exam_date: date = Field(
+        ...,
+        description="Scheduled calendar date of the exam (YYYY-MM-DD)",
+    )
+    exam_type: ExamType = Field(
+        "final",
+        description="Assessment category: midterm, final, quiz, practical, or competitive",
+    )
+    weightage_percentage: Optional[float] = Field(
+        None,
+        ge=0.0,
+        le=100.0,
+        description="Percentage weight of this exam in the overall course grade",
+    )
+    target_score: Optional[str] = Field(
+        None,
+        max_length=32,
+        description="Target grade or percentage (e.g., 'A+', '90%')",
+    )
+    syllabus_topics: List[str] = Field(
+        default_factory=list,
+        description="Key syllabus topics covered in this exam",
+    )
+    reminder_days_before: int = Field(
+        7,
+        ge=0,
+        le=30,
+        description="Days prior to exam_date to begin countdown reminders",
+    )
+
+    @field_validator("subject_name")
+    @classmethod
+    def validate_subject_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("subject_name must contain at least 2 non-whitespace characters")
+        return cleaned
+
+    @field_validator("syllabus_topics", mode="before")
+    @classmethod
+    def normalize_syllabus_topics(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [t.strip() for t in value.split(",") if t.strip()]
+        if isinstance(value, list):
+            return [str(t).strip() for t in value if str(t).strip()]
+        raise ValueError("syllabus_topics must be a list of strings or comma-separated string")
+
+
+class ExamDatesUpdateSchema(BaseModel):
+    """
+    Validates a batch update of student exam dates and crunch-mode preferences.
+    """
+    exams: List[ExamDateItemSchema] = Field(
+        ...,
+        min_length=1,
+        max_length=25,
+        description="List of scheduled exams (1 to 25 entries)",
+    )
+    auto_prioritize_upcoming: bool = Field(
+        True,
+        description="Automatically boost study plan priority for subjects with imminent exams",
+    )
+    exam_crunch_mode_days: int = Field(
+        14,
+        ge=1,
+        le=60,
+        description="Number of days before an exam to activate intensive revision mode",
+    )
+
+    @model_validator(mode="after")
+    def validate_no_duplicate_exams(self) -> "ExamDatesUpdateSchema":
+        seen = set()
+        for exam in self.exams:
+            key = (exam.subject_name.lower(), exam.exam_date, exam.exam_type)
+            if key in seen:
+                raise ValueError(
+                    f"Duplicate exam entry for '{exam.subject_name}' ({exam.exam_type}) on {exam.exam_date}"
+                )
+            seen.add(key)
+        return self
+
+
+# ===========================================================================
+# 5. Notifications & Preferences Schemas
+# ===========================================================================
+
+_HH_MM_PATTERN = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+def _validate_hh_mm(value: Optional[str], field_name: str) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not _HH_MM_PATTERN.match(cleaned):
+        raise ValueError(f"{field_name} must be in 24-hour HH:MM format (e.g. '22:30')")
+    return cleaned
+
+
+class NotificationPreferencesSchema(BaseModel):
+    """
+    Validates student notification channel preferences, alert triggers, and quiet hours.
     """
     upcoming_exam_reminders: bool = Field(
         True,
@@ -369,11 +483,93 @@ class NotificationSettingsSchema(BaseModel):
     daily_digest: bool = Field(True, description="Receive daily morning study agenda digest")
     missed_session_alerts: bool = Field(True, description="Immediate alerts when a scheduled session is missed")
     email_notifications: bool = Field(False, description="Send periodic progress updates via email")
+    in_app_notifications: bool = Field(True, description="Display real-time alerts in the dashboard inbox")
+    push_notifications: bool = Field(False, description="Deliver browser/device push notifications")
+    exam_countdown_alerts: bool = Field(True, description="Notify as scheduled exam dates approach")
+    streak_risk_alerts: bool = Field(True, description="Alert when daily study streak is at risk of breaking")
+    leaderboard_rank_alerts: bool = Field(False, description="Notify on significant leaderboard rank changes")
     lead_time_minutes: int = Field(15, ge=0, le=120, description="Minutes before session start to trigger reminder")
+    digest_time: str = Field("08:00", description="Preferred daily digest delivery time (24h HH:MM)")
+    quiet_hours_start: Optional[str] = Field(None, description="Start of do-not-disturb window (24h HH:MM)")
+    quiet_hours_end: Optional[str] = Field(None, description="End of do-not-disturb window (24h HH:MM)")
+
+    @field_validator("digest_time")
+    @classmethod
+    def validate_digest_time(cls, value: str) -> str:
+        validated = _validate_hh_mm(value, "digest_time")
+        assert validated is not None
+        return validated
+
+    @field_validator("quiet_hours_start")
+    @classmethod
+    def validate_quiet_start(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_hh_mm(value, "quiet_hours_start")
+
+    @field_validator("quiet_hours_end")
+    @classmethod
+    def validate_quiet_end(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_hh_mm(value, "quiet_hours_end")
+
+    @model_validator(mode="after")
+    def validate_quiet_hours_pair(self) -> "NotificationPreferencesSchema":
+        if (self.quiet_hours_start is None) != (self.quiet_hours_end is None):
+            raise ValueError("Both quiet_hours_start and quiet_hours_end must be provided together")
+        if self.quiet_hours_start is not None and self.quiet_hours_start == self.quiet_hours_end:
+            raise ValueError("quiet_hours_start and quiet_hours_end cannot be identical")
+        return self
+
+
+class NotificationSettingsSchema(NotificationPreferencesSchema):
+    """
+    Backward-compatible alias for student notification preferences and reminder intervals.
+    """
+
+
+class NotificationPreferencesUpdateSchema(BaseModel):
+    """
+    Partial update schema allowing students to toggle individual notification preferences.
+    """
+    daily_digest: Optional[bool] = None
+    missed_session_alerts: Optional[bool] = None
+    email_notifications: Optional[bool] = None
+    in_app_notifications: Optional[bool] = None
+    push_notifications: Optional[bool] = None
+    exam_countdown_alerts: Optional[bool] = None
+    streak_risk_alerts: Optional[bool] = None
+    leaderboard_rank_alerts: Optional[bool] = None
+    lead_time_minutes: Optional[int] = Field(None, ge=0, le=120)
+    digest_time: Optional[str] = None
+    quiet_hours_start: Optional[str] = None
+    quiet_hours_end: Optional[str] = None
+
+    @field_validator("digest_time")
+    @classmethod
+    def validate_digest_time(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_hh_mm(value, "digest_time")
+
+    @field_validator("quiet_hours_start")
+    @classmethod
+    def validate_quiet_start(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_hh_mm(value, "quiet_hours_start")
+
+    @field_validator("quiet_hours_end")
+    @classmethod
+    def validate_quiet_end(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_hh_mm(value, "quiet_hours_end")
+
+    @model_validator(mode="after")
+    def validate_update_payload(self) -> "NotificationPreferencesUpdateSchema":
+        if (self.quiet_hours_start is None) != (self.quiet_hours_end is None):
+            raise ValueError("Both quiet_hours_start and quiet_hours_end must be provided together")
+        if self.quiet_hours_start is not None and self.quiet_hours_start == self.quiet_hours_end:
+            raise ValueError("quiet_hours_start and quiet_hours_end cannot be identical")
+        if all(getattr(self, field_name) is None for field_name in self.__class__.model_fields):
+            raise ValueError("At least one notification preference field must be provided")
+        return self
 
 
 # ===========================================================================
-# 5. Unified Settings Update Request & Response Schemas
+# 6. Unified Settings Update Request & Response Schemas
 # ===========================================================================
 
 class SettingsUpdateRequest(BaseModel):
@@ -396,6 +592,10 @@ class SettingsUpdateRequest(BaseModel):
         None,
         description="Updated notification and reminder preferences"
     )
+    exam_dates: Optional[ExamDatesUpdateSchema] = Field(
+        None,
+        description="Updated upcoming exam dates and revision crunch settings"
+    )
 
     @model_validator(mode="after")
     def validate_at_least_one_field_provided(self) -> "SettingsUpdateRequest":
@@ -404,8 +604,11 @@ class SettingsUpdateRequest(BaseModel):
             and self.academic_goals is None
             and self.security is None
             and self.notifications is None
+            and self.exam_dates is None
         ):
-            raise ValueError("At least one settings category (study_hours, academic_goals, security, or notifications) must be provided for update")
+            raise ValueError(
+                "At least one settings category (study_hours, academic_goals, security, notifications, or exam_dates) must be provided for update"
+            )
         return self
 
 
