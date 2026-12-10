@@ -5,6 +5,17 @@ import { useUser, useAuth, UserButton } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { API_BASE_URL } from "@/lib/api";
+import {
+  DEFAULT_RESOURCES,
+  LearningResource,
+  ResourceProgressMap,
+  RESOURCE_PROGRESS_EVENT,
+  RESOURCE_PROGRESS_STORAGE_KEY,
+  getResourceProgressStats,
+  getResourceProgressStatus,
+  loadResourceProgress,
+  normalizeResource,
+} from "@/lib/resources";
 import TaskExecutionModal, {
   TaskExecutionData,
   TaskExecutionStatus,
@@ -82,72 +93,9 @@ interface ScheduleDay {
   tasks: ScheduleTask[];
 }
 
-interface RecommendedCourse {
-  id: string;
-  title: string;
-  provider: string;
-  difficulty: "Beginner" | "Intermediate" | "Advanced";
-  rating: number;
-  category: string;
-  url: string;
-}
+type RecommendedCourse = LearningResource;
 
-const RECOMMENDED_COURSES: RecommendedCourse[] = [
-  {
-    id: "course-1",
-    title: "Data Structures and Algorithms Specialization",
-    provider: "UC San Diego & HSE University",
-    difficulty: "Intermediate",
-    rating: 4.8,
-    category: "Data Structures",
-    url: "https://www.coursera.org/specializations/data-structures-algorithms",
-  },
-  {
-    id: "course-2",
-    title: "Operating Systems and You: Becoming a Tech Support Pro",
-    provider: "Google",
-    difficulty: "Beginner",
-    rating: 4.8,
-    category: "Operating Systems",
-    url: "https://www.coursera.org/learn/operating-systems",
-  },
-  {
-    id: "course-3",
-    title: "Computer Communications Specialization",
-    provider: "University of Colorado Boulder",
-    difficulty: "Intermediate",
-    rating: 4.6,
-    category: "Computer Networks",
-    url: "https://www.coursera.org/specializations/computer-communications",
-  },
-  {
-    id: "course-4",
-    title: "Database Management Essentials",
-    provider: "University of Colorado System",
-    difficulty: "Beginner",
-    rating: 4.7,
-    category: "Databases",
-    url: "https://www.coursera.org/learn/database-management",
-  },
-  {
-    id: "course-5",
-    title: "Machine Learning Specialization",
-    provider: "DeepLearning.AI & Stanford",
-    difficulty: "Beginner",
-    rating: 4.9,
-    category: "Machine Learning",
-    url: "https://www.coursera.org/specializations/machine-learning-introduction",
-  },
-  {
-    id: "course-6",
-    title: "AWS Fundamentals: Building Serverless Applications",
-    provider: "Amazon Web Services",
-    difficulty: "Intermediate",
-    rating: 4.7,
-    category: "Cloud Computing",
-    url: "https://www.coursera.org/learn/aws-fundamentals-building-serverless-applications",
-  },
-];
+const RECOMMENDED_COURSES: RecommendedCourse[] = DEFAULT_RESOURCES.slice(0, 6);
 
 // Backend Plan API Models
 interface PlanOverviewData {
@@ -264,30 +212,7 @@ function parseWeeklySchedule(
 
 
 function normalizeRecommendation(item: any, index: number): RecommendedCourse {
-  const title = item.title || item.course_name || item["Course Name"] || item.name || "Recommended Course";
-  const provider = item.provider || item.university || item["University"] || "Online Course";
-
-  let rawDiff: "Beginner" | "Intermediate" | "Advanced" = "Beginner";
-  const diffStr = (item.difficulty || item.difficulty_level || item["Difficulty Level"] || "Beginner").toString().toLowerCase();
-  if (diffStr.includes("adv")) rawDiff = "Advanced";
-  else if (diffStr.includes("inter")) rawDiff = "Intermediate";
-  else rawDiff = "Beginner";
-
-  const rawRating = item.rating ?? item.course_rating ?? item["Course Rating"];
-  const parsedRating = typeof rawRating === "number" ? rawRating : parseFloat(rawRating) || 4.7;
-
-  const category = item.category || item.skills || item["Skills"] || item.subject || "Curated Resource";
-  const url = item.url || item.course_url || item["Course URL"] || item.link || "#";
-
-  return {
-    id: item.id ? String(item.id) : `rec-${index + 1}`,
-    title,
-    provider,
-    difficulty: rawDiff,
-    rating: Number(parsedRating.toFixed(1)),
-    category: typeof category === "string" ? category.split(",")[0].trim() : "Curated",
-    url,
-  };
+  return normalizeResource(item as Record<string, unknown>, index);
 }
 
 const INITIAL_SAMPLE_SCHEDULE: ScheduleDay[] = [
@@ -522,6 +447,30 @@ export default function DashboardPage() {
   const [recommendations, setRecommendations] = useState<RecommendedCourse[]>(RECOMMENDED_COURSES);
   const [isLoadingRecommendations, setIsLoadingRecommendations] = useState<boolean>(true);
   const [recommendationsError, setRecommendationsError] = useState<string | null>(null);
+  const [resourceProgress, setResourceProgress] = useState<ResourceProgressMap>({});
+
+  // Sync resource progress from localStorage (slp_resource_progress)
+  useEffect(() => {
+    const syncProgress = () => {
+      setResourceProgress(loadResourceProgress());
+    };
+    syncProgress();
+
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === RESOURCE_PROGRESS_STORAGE_KEY) {
+        syncProgress();
+      }
+    };
+
+    window.addEventListener("storage", handleStorage);
+    window.addEventListener(RESOURCE_PROGRESS_EVENT, syncProgress);
+    window.addEventListener("focus", syncProgress);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener(RESOURCE_PROGRESS_EVENT, syncProgress);
+      window.removeEventListener("focus", syncProgress);
+    };
+  }, []);
 
   // Load saved user profile from localStorage
   useEffect(() => {
@@ -1468,6 +1417,16 @@ export default function DashboardPage() {
   const dayCompletedCount = currentDaySchedule ? currentDaySchedule.tasks.filter((t) => completedTaskIds.includes(t.id)).length : 0;
   const dayTotalCount = currentDaySchedule ? currentDaySchedule.tasks.length : 0;
 
+  const resourceProgressStats = getResourceProgressStats(resourceProgress);
+  const resourceProgressDenominator = Math.max(
+    recommendations.length,
+    resourceProgressStats.trackedCount
+  );
+  const resourceProgressPercent =
+    resourceProgressDenominator > 0
+      ? Math.round((resourceProgressStats.completedCount / resourceProgressDenominator) * 100)
+      : 0;
+
   // Derive dynamic missed subject name for adaptive alert banner
   const missedSubjectText =
     adaptiveStatus.affected_subjects.length > 0
@@ -2077,10 +2036,31 @@ export default function DashboardPage() {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="text-[11px] font-medium text-slate-400 hidden sm:inline-block">
-                Scroll horizontally for more courses →
-              </span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Resource Progress Summary */}
+              <div className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 shadow-2xs">
+                <span className="text-xs font-semibold text-slate-700 whitespace-nowrap">
+                  <span className="text-emerald-700">{resourceProgressStats.completedCount} Completed</span>
+                  <span className="mx-1.5 text-slate-300">•</span>
+                  <span className="text-amber-700">{resourceProgressStats.startedCount} In Progress</span>
+                </span>
+                <div
+                  className="hidden sm:block h-2 w-16 overflow-hidden rounded-full bg-slate-100"
+                  aria-label={`${resourceProgressPercent}% resources completed`}
+                >
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                    style={{ width: `${resourceProgressPercent}%` }}
+                  />
+                </div>
+              </div>
+
+              <Link
+                href="/dashboard/resources"
+                className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors whitespace-nowrap shadow-2xs"
+              >
+                <span>Browse All Resources →</span>
+              </Link>
             </div>
           </div>
 
@@ -2110,7 +2090,10 @@ export default function DashboardPage() {
           ) : (
             /* Horizontal Scrolling Coursera Course Cards Grid */
             <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-4 scroll-smooth">
-              {recommendations.map((course) => (
+              {recommendations.map((course) => {
+                const cardStatus = getResourceProgressStatus(resourceProgress, course);
+
+                return (
                 <a
                   key={course.id}
                   href={course.url}
@@ -2120,8 +2103,22 @@ export default function DashboardPage() {
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-3">
-                      <CourseDifficultyBadge difficulty={course.difficulty} />
-                      <span className="text-slate-400 group-hover:text-indigo-600 transition-colors">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <CourseDifficultyBadge difficulty={course.difficulty} />
+                        {cardStatus === "completed" && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full border bg-emerald-50 text-emerald-700 border-emerald-200">
+                            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                            Completed
+                          </span>
+                        )}
+                        {cardStatus === "started" && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full border bg-amber-50 text-amber-700 border-amber-200">
+                            <Clock className="h-3 w-3 text-amber-600" />
+                            Started
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-slate-400 group-hover:text-indigo-600 transition-colors shrink-0">
                         <ExternalLink className="h-4 w-4" />
                       </span>
                     </div>
@@ -2145,7 +2142,8 @@ export default function DashboardPage() {
                     </span>
                   </div>
                 </a>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
