@@ -161,3 +161,63 @@ def test_unknown_query_returns_empty_list(
     )
 
     assert results == []
+
+def test_partial_python_query_finds_admin_resource(
+    service,
+    mock_supabase,
+):
+    results = service.recommend_courses(
+        "pyth",
+        top_n=5,
+    )
+
+    assert any(
+        item["course_name"] == "Advanced Python Programming"
+        and item["source"] == "admin"
+        for item in results
+    )
+
+
+def test_partial_quantum_query_finds_admin_resource(
+    service,
+    mock_supabase,
+):
+    results = service.recommend_courses(
+        "quantum alg",
+        top_n=5,
+    )
+
+    assert any(
+        item["course_name"] == "Quantum Computing Fundamentals"
+        for item in results
+    )
+
+
+def test_os_acronym_matches_operating_systems(service):
+    assert service._matches_title_acronym(
+        "OS",
+        "Operating Systems",
+    )
+
+
+def test_dbms_acronym_matches_database_management_systems(
+    service,
+):
+    assert service._matches_title_acronym(
+        "DBMS",
+        "Database Management Systems",
+    )
+
+
+def test_unrelated_query_does_not_match_acronym(service):
+    assert not service._matches_title_acronym(
+        "XYZ",
+        "Operating Systems",
+    )
+
+
+def test_acronym_matching_is_case_insensitive(service):
+    assert service._matches_title_acronym(
+        "os",
+        "Operating Systems",
+    )
