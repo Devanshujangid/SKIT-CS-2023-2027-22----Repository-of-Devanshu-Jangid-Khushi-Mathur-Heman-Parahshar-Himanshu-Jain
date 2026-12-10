@@ -206,6 +206,13 @@ export default function DashboardNav({ showBackToDashboard = false }: DashboardN
       badge: null,
     },
     {
+      name: "Resources",
+      href: "/dashboard/resources",
+      icon: BookOpen,
+      active: pathname.startsWith("/dashboard/resources"),
+      badge: null,
+    },
+    {
       name: "Leaderboard",
       href: "/dashboard/leaderboard",
       icon: Trophy,
@@ -261,7 +268,7 @@ export default function DashboardNav({ showBackToDashboard = false }: DashboardN
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-all duration-200 ${
+                  className={`inline-flex shrink-0 whitespace-nowrap items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-all duration-200 ${
                     isActive
                       ? "bg-indigo-600 text-white shadow-sm shadow-indigo-200"
                       : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
