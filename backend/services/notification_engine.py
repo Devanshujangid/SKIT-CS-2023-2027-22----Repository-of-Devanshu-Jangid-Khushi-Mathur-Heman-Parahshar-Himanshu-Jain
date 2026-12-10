@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set
 from uuid import UUID
 
+from schemas.settings import merge_notification_preferences, normalize_exam_dates
 from services.weak_topics import compute_weak_topics
 
 logger = logging.getLogger(__name__)
@@ -150,14 +151,72 @@ class NotificationEngine:
         plan_data: Dict[str, Any],
         tasks: Optional[List[Dict[str, Any]]] = None,
         existing_notifications: Optional[List[Dict[str, Any]]] = None,
-        max_alerts: int = 2,
+        max_alerts: int = 5,
+        exam_dates: Optional[Any] = None,
+        exam_window_days: int = 7,
+        reference_date: Optional[date] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Detects upcoming exam milestones and high-priority assessments within study plans and tasks.
+        Detects upcoming exams from persisted student_profiles.exam_dates,
+        monthly plan milestones, and upcoming scheduled assessment tasks.
         """
         existing = existing_notifications or []
         alerts: List[Dict[str, Any]] = []
-        today = date.today()
+        today = reference_date or date.today()
+
+        # 0. Inspect Persisted Exam Dates from student_profiles (highest priority)
+        raw_exam_dates = exam_dates if exam_dates is not None else (plan_data or {}).get("exam_dates")
+        parsed_exam_dates: List[Dict[str, str]] = []
+        if raw_exam_dates:
+            try:
+                parsed_exam_dates = normalize_exam_dates(raw_exam_dates)
+            except Exception:
+                # Gracefully skip malformed rows without interrupting batch cron
+                parsed_exam_dates = []
+
+        for exam_entry in parsed_exam_dates:
+            subject = exam_entry.get("subject", "Course Exam").strip()
+            exam_date_str = exam_entry.get("exam_date", "")
+            if not subject or not exam_date_str:
+                continue
+
+            try:
+                exam_dt = date.fromisoformat(exam_date_str)
+            except ValueError:
+                continue
+
+            days_until = (exam_dt - today).days
+            if 0 <= days_until <= exam_window_days:
+                if days_until == 0:
+                    title = f"Exam Today: {subject}"
+                    message = (
+                        f"Your {subject} exam is scheduled for today ({exam_dt.isoformat()}). "
+                        f"Focus on key formulas, core concepts, and calm revision."
+                    )
+                elif days_until == 1:
+                    title = f"Upcoming Exam Tomorrow: {subject}"
+                    message = (
+                        f"Your {subject} exam is tomorrow ({exam_dt.isoformat()}). "
+                        f"Complete final topic reviews and practice tests."
+                    )
+                else:
+                    title = f"Upcoming Exam in {days_until} Days: {subject}"
+                    message = (
+                        f"Your {subject} exam is scheduled for {exam_dt.isoformat()} ({days_until} days remaining). "
+                        f"Prioritize revision sessions and unresolved weak topics."
+                    )
+
+                if not cls.is_duplicate(existing, "exam", title):
+                    alerts.append({
+                        "user_id": user_id,
+                        "type": "exam",
+                        "title": title,
+                        "message": message,
+                        "is_read": False,
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    })
+                    if len(alerts) >= max_alerts:
+                        return alerts
 
         # 1. Inspect Monthly Milestones
         milestones = (plan_data or {}).get("monthly_milestones", [])
@@ -187,7 +246,7 @@ class NotificationEngine:
                     if len(alerts) >= max_alerts:
                         return alerts
 
-        # 2. Inspect Tasks Scheduled in the next 7 days
+        # 2. Inspect Tasks Scheduled in the next exam_window_days
         for task in (tasks or []):
             if task.get("is_completed", False):
                 continue
@@ -207,7 +266,7 @@ class NotificationEngine:
                 continue
 
             days_until = (task_date - today).days
-            if 0 <= days_until <= 7:
+            if 0 <= days_until <= exam_window_days:
                 task_title = task.get("title", "")
                 task_desc = task.get("description", "")
                 combined = f"{task_title} {task_desc}".lower()
@@ -239,9 +298,13 @@ class NotificationEngine:
         user_id: str,
         db: Any,
         dry_run: bool = False,
+        exam_dates_override: Optional[Any] = None,
+        exam_window_days: int = 7,
+        reference_date: Optional[date] = None,
     ) -> Dict[str, Any]:
         """
-        Dispatches all candidate notifications for a single student.
+        Dispatches all candidate notifications for a single student,
+        honoring persisted student_profiles.exam_dates and notification_preferences.
         """
         # 1. Fetch student's existing recent notifications for deduplication
         existing_res = (
@@ -254,7 +317,30 @@ class NotificationEngine:
         )
         existing_notifications = existing_res.data or []
 
-        # 2. Fetch student's active study plan
+        # 2. Fetch student's persisted exam_dates and notification_preferences
+        profile_row: Dict[str, Any] = {}
+        try:
+            prof_res = (
+                db.table("student_profiles")
+                .select("exam_dates, notification_preferences")
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+            )
+            prof_data = getattr(prof_res, "data", None)
+            if isinstance(prof_data, list) and prof_data and isinstance(prof_data[0], dict):
+                profile_row = prof_data[0]
+        except Exception as prof_err:
+            logger.debug("Could not load profile preferences for user %s: %s", user_id, prof_err)
+
+        prefs = merge_notification_preferences(profile_row.get("notification_preferences"))
+        student_exam_dates = (
+            exam_dates_override
+            if exam_dates_override is not None
+            else profile_row.get("exam_dates")
+        )
+
+        # 3. Fetch student's active study plan
         plan_res = (
             db.table("study_plans")
             .select("id, plan_data")
@@ -265,7 +351,7 @@ class NotificationEngine:
         )
         plan_data = plan_res.data[0]["plan_data"] if plan_res.data else {}
 
-        # 3. Fetch student's uncompleted tasks
+        # 4. Fetch student's uncompleted tasks
         tasks_res = (
             db.table("tasks")
             .select("id, title, description, scheduled_date, is_completed")
@@ -275,23 +361,30 @@ class NotificationEngine:
         )
         tasks = tasks_res.data or []
 
-        # 4. Generate candidate alerts
-        weak_topic_alerts = cls.detect_unresolved_weak_topics(
-            user_id=user_id,
-            plan_data=plan_data,
-            existing_notifications=existing_notifications,
-        )
+        # 5. Generate candidate alerts honoring notification_preferences
+        weak_topic_alerts: List[Dict[str, Any]] = []
+        if prefs.get("weak_topic_revision_nudges", True):
+            weak_topic_alerts = cls.detect_unresolved_weak_topics(
+                user_id=user_id,
+                plan_data=plan_data,
+                existing_notifications=existing_notifications,
+            )
 
-        exam_alerts = cls.detect_upcoming_exams(
-            user_id=user_id,
-            plan_data=plan_data,
-            tasks=tasks,
-            existing_notifications=existing_notifications,
-        )
+        exam_alerts: List[Dict[str, Any]] = []
+        if prefs.get("upcoming_exam_reminders", True):
+            exam_alerts = cls.detect_upcoming_exams(
+                user_id=user_id,
+                plan_data=plan_data,
+                tasks=tasks,
+                existing_notifications=existing_notifications,
+                exam_dates=student_exam_dates,
+                exam_window_days=exam_window_days,
+                reference_date=reference_date,
+            )
 
         all_new_alerts = weak_topic_alerts + exam_alerts
 
-        # 5. Insert newly generated alerts
+        # 6. Insert newly generated alerts
         created_records = []
         if all_new_alerts and not dry_run:
             insert_res = (
@@ -307,6 +400,8 @@ class NotificationEngine:
             "user_id": user_id,
             "weak_topic_alerts_count": len(weak_topic_alerts),
             "exam_alerts_count": len(exam_alerts),
+            "exam_dates_evaluated": len(student_exam_dates) if isinstance(student_exam_dates, (list, dict)) else 0,
+            "preferences_applied": prefs,
             "total_created": len(created_records),
             "alerts": created_records,
         }
@@ -316,6 +411,8 @@ class NotificationEngine:
         cls,
         db: Optional[Any] = None,
         dry_run: bool = False,
+        exam_window_days: int = 7,
+        reference_date: Optional[date] = None,
     ) -> Dict[str, Any]:
         """
         Executes daily automated notification dispatch across all registered students.
@@ -325,7 +422,11 @@ class NotificationEngine:
             db = get_db()
 
         start_time = datetime.now(timezone.utc)
-        logger.info("Starting Daily Automated Notification Dispatch (dry_run=%s)", dry_run)
+        logger.info(
+            "Starting Daily Automated Notification Dispatch (dry_run=%s, exam_window_days=%d)",
+            dry_run,
+            exam_window_days,
+        )
 
         # Retrieve all student user IDs
         users_res = (
@@ -336,13 +437,23 @@ class NotificationEngine:
         users = users_res.data or []
 
         total_alerts_pushed = 0
+        total_exam_alerts = 0
+        total_weak_topic_alerts = 0
         student_results = []
 
         for u in users:
             uid = str(u["id"])
             try:
-                res = cls.dispatch_for_student(user_id=uid, db=db, dry_run=dry_run)
+                res = cls.dispatch_for_student(
+                    user_id=uid,
+                    db=db,
+                    dry_run=dry_run,
+                    exam_window_days=exam_window_days,
+                    reference_date=reference_date,
+                )
                 total_alerts_pushed += res["total_created"]
+                total_exam_alerts += res.get("exam_alerts_count", 0)
+                total_weak_topic_alerts += res.get("weak_topic_alerts_count", 0)
                 if res["total_created"] > 0:
                     student_results.append(res)
             except Exception:
@@ -350,10 +461,12 @@ class NotificationEngine:
 
         duration = (datetime.now(timezone.utc) - start_time).total_seconds()
         logger.info(
-            "Daily Notification Dispatch finished in %.2fs. Evaluated %d students, dispatched %d alerts.",
+            "Daily Notification Dispatch finished in %.2fs. Evaluated %d students, dispatched %d alerts (%d exam, %d weak_topic).",
             duration,
             len(users),
             total_alerts_pushed,
+            total_exam_alerts,
+            total_weak_topic_alerts,
         )
 
         return {
@@ -362,6 +475,8 @@ class NotificationEngine:
             "students_evaluated": len(users),
             "students_with_alerts": len(student_results),
             "total_notifications_dispatched": total_alerts_pushed,
+            "total_exam_alerts": total_exam_alerts,
+            "total_weak_topic_alerts": total_weak_topic_alerts,
             "execution_duration_seconds": round(duration, 3),
             "timestamp": start_time.isoformat(),
             "details": student_results,

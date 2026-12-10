@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS public.student_profiles (
     goals TEXT[] NOT NULL,
     subjects TEXT[] NOT NULL DEFAULT '{}',
     goal_status VARCHAR(50) NOT NULL DEFAULT 'on_track' CHECK (goal_status IN ('ahead', 'on_track', 'behind', 'completed', 'paused')),
+    exam_dates JSONB NOT NULL DEFAULT '[]'::JSONB,
+    notification_preferences JSONB NOT NULL DEFAULT '{
+        "upcoming_exam_reminders": true,
+        "task_deadline_alerts": true,
+        "weak_topic_revision_nudges": true,
+        "adaptive_schedule_updates": true
+    }'::JSONB,
     onboarding_completed BOOLEAN DEFAULT TRUE
 );
 
@@ -49,6 +56,17 @@ ADD COLUMN IF NOT EXISTS subjects TEXT[] NOT NULL DEFAULT '{}';
 
 ALTER TABLE public.student_profiles
 ADD COLUMN IF NOT EXISTS goal_status VARCHAR(50) NOT NULL DEFAULT 'on_track';
+
+ALTER TABLE public.student_profiles
+ADD COLUMN IF NOT EXISTS exam_dates JSONB NOT NULL DEFAULT '[]'::JSONB;
+
+ALTER TABLE public.student_profiles
+ADD COLUMN IF NOT EXISTS notification_preferences JSONB NOT NULL DEFAULT '{
+    "upcoming_exam_reminders": true,
+    "task_deadline_alerts": true,
+    "weak_topic_revision_nudges": true,
+    "adaptive_schedule_updates": true
+}'::JSONB;
 
 
 -- ============================================================
@@ -676,6 +694,90 @@ WITH CHECK (
 
 
 -- ============================================================
+-- USER RESOURCE PROGRESS TABLE
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS public.user_resource_progress (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL
+        REFERENCES public.users(id) ON DELETE CASCADE,
+    resource_id TEXT NOT NULL,
+    learning_resource_id UUID
+        REFERENCES public.learning_resources(id) ON DELETE SET NULL,
+    resource_title TEXT,
+    resource_url TEXT,
+    subject TEXT,
+    status VARCHAR(30) NOT NULL DEFAULT 'in_progress'
+        CHECK (status IN ('not_started', 'in_progress', 'completed', 'bookmarked')),
+    progress_percentage NUMERIC(5, 2) NOT NULL DEFAULT 0.00
+        CHECK (progress_percentage >= 0 AND progress_percentage <= 100),
+    time_spent_minutes NUMERIC(8, 2) NOT NULL DEFAULT 0.00
+        CHECK (time_spent_minutes >= 0),
+    is_bookmarked BOOLEAN NOT NULL DEFAULT FALSE,
+    notes TEXT,
+    completed_at TIMESTAMPTZ,
+    last_accessed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_user_resource_progress UNIQUE (user_id, resource_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_resource_progress_user_id
+ON public.user_resource_progress(user_id);
+
+CREATE INDEX IF NOT EXISTS idx_user_resource_progress_user_status
+ON public.user_resource_progress(user_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_user_resource_progress_resource_id
+ON public.user_resource_progress(resource_id);
+
+CREATE INDEX IF NOT EXISTS idx_user_resource_progress_last_accessed
+ON public.user_resource_progress(user_id, last_accessed_at DESC);
+
+ALTER TABLE public.user_resource_progress ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Students can manage their own resource progress"
+ON public.user_resource_progress;
+
+CREATE POLICY "Students can manage their own resource progress"
+ON public.user_resource_progress
+FOR ALL
+TO authenticated
+USING (
+    EXISTS (
+        SELECT 1
+        FROM public.users
+        WHERE users.id = user_resource_progress.user_id
+          AND users.clerk_id = (SELECT auth.jwt() ->> 'sub')
+    )
+)
+WITH CHECK (
+    EXISTS (
+        SELECT 1
+        FROM public.users
+        WHERE users.id = user_resource_progress.user_id
+          AND users.clerk_id = (SELECT auth.jwt() ->> 'sub')
+    )
+);
+
+DROP POLICY IF EXISTS "Admins can view all resource progress"
+ON public.user_resource_progress;
+
+CREATE POLICY "Admins can view all resource progress"
+ON public.user_resource_progress
+FOR SELECT
+TO authenticated
+USING (
+    EXISTS (
+        SELECT 1
+        FROM public.users
+        WHERE users.clerk_id = (SELECT auth.jwt() ->> 'sub')
+          AND users.role = 'admin'
+    )
+);
+
+
+-- ============================================================
 -- GLOBAL SUBJECTS CATALOG TABLE
 -- ============================================================
 
@@ -735,13 +837,30 @@ CREATE TABLE IF NOT EXISTS public.study_sessions (
     user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     task_id UUID REFERENCES public.tasks(id) ON DELETE CASCADE,
     subject TEXT NOT NULL DEFAULT 'General Study',
-    duration_minutes INT NOT NULL DEFAULT 60,
+    started_at TIMESTAMPTZ,
+    ended_at TIMESTAMPTZ,
+    duration_minutes NUMERIC(6, 2) NOT NULL DEFAULT 60,
+    focus_rating INT CHECK (focus_rating IS NULL OR focus_rating BETWEEN 1 AND 5),
+    notes TEXT,
+    is_completed BOOLEAN NOT NULL DEFAULT FALSE,
     session_date DATE NOT NULL DEFAULT CURRENT_DATE,
     completed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- Ensure columns exist if study_sessions pre-existed
+ALTER TABLE public.study_sessions
+ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+
+ALTER TABLE public.study_sessions
+ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ;
+
+ALTER TABLE public.study_sessions
+ADD COLUMN IF NOT EXISTS focus_rating INT;
+
+ALTER TABLE public.study_sessions
+ADD COLUMN IF NOT EXISTS notes TEXT;
+
 ALTER TABLE public.study_sessions
 ADD COLUMN IF NOT EXISTS session_date DATE NOT NULL DEFAULT CURRENT_DATE;
 
@@ -767,9 +886,90 @@ DO $$
 BEGIN
     EXECUTE 'CREATE INDEX IF NOT EXISTS idx_study_sessions_session_date ON public.study_sessions(session_date)';
     EXECUTE 'CREATE INDEX IF NOT EXISTS idx_study_sessions_completed ON public.study_sessions(completed_at)';
+    EXECUTE 'CREATE INDEX IF NOT EXISTS idx_study_sessions_user_session_date ON public.study_sessions(user_id, session_date DESC)';
+    EXECUTE 'CREATE INDEX IF NOT EXISTS idx_study_sessions_user_ended_at ON public.study_sessions(user_id, ended_at DESC)';
 EXCEPTION
     WHEN OTHERS THEN NULL;
 END $$;
+
+CREATE OR REPLACE FUNCTION public.get_student_study_streak(p_user_id UUID)
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+AS $$
+    WITH base_sessions AS (
+        SELECT
+            ss.duration_minutes,
+            COALESCE(
+                (ss.ended_at AT TIME ZONE 'Asia/Kolkata')::DATE,
+                (ss.completed_at AT TIME ZONE 'Asia/Kolkata')::DATE,
+                ss.session_date,
+                (ss.started_at AT TIME ZONE 'Asia/Kolkata')::DATE,
+                (ss.created_at AT TIME ZONE 'Asia/Kolkata')::DATE
+            ) AS study_date
+        FROM public.study_sessions ss
+        WHERE ss.user_id = p_user_id
+          AND (
+              ss.ended_at IS NOT NULL
+              OR ss.completed_at IS NOT NULL
+              OR ss.is_completed = TRUE
+              OR COALESCE(ss.duration_minutes, 0) > 0
+          )
+    ),
+    valid_sessions AS (
+        SELECT
+            study_date,
+            COALESCE(duration_minutes, 0)::NUMERIC AS duration_minutes
+        FROM base_sessions
+        WHERE study_date <= (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE
+    ),
+    distinct_days AS (
+        SELECT DISTINCT study_date
+        FROM valid_sessions
+    ),
+    island_groups AS (
+        SELECT
+            study_date,
+            (study_date - (ROW_NUMBER() OVER (ORDER BY study_date ASC))::INT) AS grp
+        FROM distinct_days
+    ),
+    streaks AS (
+        SELECT
+            grp,
+            COUNT(*)::INT AS streak_len,
+            MAX(study_date) AS end_date
+        FROM island_groups
+        GROUP BY grp
+    ),
+    summary_stats AS (
+        SELECT
+            COUNT(*)::INT AS total_sessions,
+            ROUND(COALESCE(SUM(duration_minutes), 0), 1) AS total_study_minutes
+        FROM valid_sessions
+    )
+    SELECT jsonb_build_object(
+        'current_streak', COALESCE((
+            SELECT s.streak_len
+            FROM streaks s
+            WHERE s.end_date >= ((NOW() AT TIME ZONE 'Asia/Kolkata')::DATE - 1)
+            ORDER BY s.end_date DESC
+            LIMIT 1
+        ), 0),
+        'longest_streak', COALESCE((SELECT MAX(s.streak_len) FROM streaks s), 0),
+        'total_study_days', (SELECT COUNT(*)::INT FROM distinct_days),
+        'studied_today', EXISTS (
+            SELECT 1 FROM distinct_days d
+            WHERE d.study_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE
+        ),
+        'last_study_date', (SELECT MAX(d.study_date)::TEXT FROM distinct_days d),
+        'total_sessions', (SELECT st.total_sessions FROM summary_stats st),
+        'total_study_minutes', (SELECT st.total_study_minutes FROM summary_stats st)
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.get_student_study_streak(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_student_study_streak(UUID) TO authenticated, service_role;
 
 
 -- ============================================================

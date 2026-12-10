@@ -17,6 +17,11 @@ from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional, Union
 
+from schemas.settings import (
+    merge_notification_preferences,
+    normalize_exam_dates,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -231,18 +236,21 @@ def apply_reevaluation_to_plan(
 def update_student_profile_with_reevaluation(
     db: Any,
     user_id: str,
-    new_study_hours: float,
+    new_study_hours: Optional[float] = None,
     semester: Optional[int] = None,
     goals: Optional[Union[str, List[str]]] = None,
     subjects: Optional[List[str]] = None,
     enforce_strict_ceiling: bool = True,
     goal_status: Optional[str] = None,
+    exam_dates: Optional[Any] = None,
+    notification_preferences: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Executes profile update with automated schedule re-evaluation check against active study plan.
+    Persists exam_dates and notification_preferences to public.student_profiles.
     Safe for mock DB in isolation tests and live Supabase client.
     """
-    # 1. Fetch previous profile to retrieve prior daily study hours
+    # 1. Fetch previous profile to retrieve prior daily study hours and persisted preferences
     prev_profile_res = (
         db.table("student_profiles")
         .select("*")
@@ -252,6 +260,10 @@ def update_student_profile_with_reevaluation(
     )
     prev_profile = prev_profile_res.data[0] if (prev_profile_res and prev_profile_res.data) else {}
     previous_hours = prev_profile.get("study_hours_per_day")
+
+    resolved_hours = new_study_hours
+    if resolved_hours is None:
+        resolved_hours = float(previous_hours) if previous_hours is not None else 4.0
 
     # 2. Fetch active study plan for user
     plan_res = (
@@ -270,7 +282,7 @@ def update_student_profile_with_reevaluation(
 
     # 3. Deterministically evaluate whether hours change requires re-evaluation
     reeval_result = evaluate_profile_hours_update(
-        new_hours=new_study_hours,
+        new_hours=resolved_hours,
         previous_hours=previous_hours,
         weekly_schedule=weekly_schedule,
         enforce_strict_ceiling=enforce_strict_ceiling,
@@ -303,6 +315,19 @@ def update_student_profile_with_reevaluation(
         profile_payload["goal_status"] = prev_profile["goal_status"]
     else:
         profile_payload["goal_status"] = "on_track"
+
+    if exam_dates is not None:
+        profile_payload["exam_dates"] = normalize_exam_dates(exam_dates)
+    elif "exam_dates" in prev_profile:
+        profile_payload["exam_dates"] = prev_profile["exam_dates"]
+
+    if notification_preferences is not None:
+        profile_payload["notification_preferences"] = merge_notification_preferences(
+            notification_preferences,
+            existing_prefs=prev_profile.get("notification_preferences"),
+        )
+    elif "notification_preferences" in prev_profile:
+        profile_payload["notification_preferences"] = prev_profile["notification_preferences"]
 
     saved_profile_res = (
         db.table("student_profiles")

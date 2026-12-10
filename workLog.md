@@ -1053,6 +1053,61 @@ The implementation is ready to be committed and pushed.
    - Privilege & Security Hardening: Revoked execute permissions on `refresh_leaderboard_rankings()` from `PUBLIC`, `authenticated`, and `anon`. Restricted execution exclusively to `service_role`.
    - Student Privacy Protection: Removed unmasked `email` column from `public.leaderboard_ranks` table, storing only privacy-preserving `display_name` (e.g. `joh***@skit.ac.in`) with Row Level Security (RLS) enabled.
 
+---
+
+## Task – Persist Exam Dates & Notification Preferences, Study Streak Query & Notification Cron Wiring (Heman Parashar - Backend/DB)
+
+### Work Done
+
+1. **Persisted `exam_dates` & `notification_preferences` in Supabase (`public.student_profiles`)**:
+   - SQL Migration: `backend/migration/exam_dates_notif_prefs_and_streak.sql` and master `backend/schema.sql`.
+   - Added `exam_dates JSONB NOT NULL DEFAULT '[]'::JSONB` (with GIN index `idx_student_profiles_exam_dates`) and `notification_preferences JSONB NOT NULL DEFAULT ...` to `public.student_profiles`.
+   - Schemas (`backend/schemas/settings.py`): Added `ExamDateEntrySchema`, `normalize_exam_dates` (accepts both frontend `[{subject, exam_date}]` list and `{subject: date}` dict with ISO date validation), `merge_notification_preferences`, and extended `NotificationSettingsSchema` with `upcoming_exam_reminders`, `task_deadline_alerts`, `weak_topic_revision_nudges`, and `adaptive_schedule_updates`.
+   - API & Profile Service (`backend/main.py`, `backend/services/profile_service.py`):
+     - Updated `POST /api/v1/profile` to persist `exam_dates` and `notification_preferences`.
+     - Added `PATCH /api/v1/profile` (`ProfilePatchRequest`) supporting partial profile/preferences updates from Settings.
+     - Updated `GET /api/v1/profile` to return persisted `exam_dates`, merged `notification_preferences`, and live `streak_days`.
+
+2. **Study Streak Calculation Query from `public.study_sessions`**:
+   - PostgreSQL Stored Function (`public.get_student_study_streak(p_user_id UUID)`): Computes `current_streak`, `longest_streak`, `total_study_days`, `studied_today`, `last_study_date`, `total_sessions`, and `total_study_minutes` in `Asia/Kolkata` timezone using gap-and-island date grouping.
+   - Python Service (`backend/services/streak_service.py`): Calls `get_student_study_streak` RPC with a deterministic Python fallback over `public.study_sessions`.
+   - API Endpoints (`backend/routes/analytics.py`, `backend/main.py`):
+     - Added `GET /api/v1/analytics/streak`.
+     - Embedded `streak_days`, `study_streak`, `longest_streak`, and `streak` telemetry inside `GET /api/v1/analytics/summary` and `GET /api/v1/profile`.
+
+3. **Wired `exam_dates` & `notification_preferences` to `daily_notification_job.py`**:
+   - Updated `NotificationEngine.detect_upcoming_exams()` and `dispatch_for_student()` (`backend/services/notification_engine.py`) to inspect persisted `student_profiles.exam_dates` (0-7 day window) and honor `notification_preferences` toggles (`upcoming_exam_reminders`, `weak_topic_revision_nudges`).
+   - Updated `backend/cron/daily_notification_job.py` (`run_daily_notification_job`, `--exam-window-days` flag) to explicitly load and evaluate `student_profiles.exam_dates`.
+   - Updated PostgreSQL cron function `public.dispatch_daily_exam_and_weak_topic_alerts()` in `backend/migration/exam_dates_notif_prefs_and_streak.sql`.
+
+4. **Verification**:
+   - Authored `backend/tests/test_exam_dates_prefs_and_streak.py` (**12 / 12 tests passed**).
+   - Ran full backend regression tests across settings, notifications, leaderboard, and admin suites (**87 / 87 tests passed in 0.104s** + **20 / 20 analytics/weak-topics/chat tests passed**).
+   - Ran Postman smoke test runner (`backend/tests/run_postman_smoke_tests.py`): **29 / 29 passed (100.0%)**.
+
+---
+
+## Task – User Resource Progress Table, Migration & Tracking Endpoints (Heman Parashar - Backend/DB)
+
+### Work Done
+
+1. **Created `public.user_resource_progress` Table & Migration**:
+   - Migration file: `backend/migration/user_resource_progress.sql` and synchronized `backend/schema.sql`.
+   - Columns: `id` (UUID PK), `user_id` (FK `users.id` ON DELETE CASCADE), `resource_id` (TEXT), `learning_resource_id` (nullable FK `learning_resources.id` ON DELETE SET NULL), `resource_title`, `resource_url`, `subject`, `status` (`not_started`, `in_progress`, `completed`, `bookmarked`), `progress_percentage` (0.00–100.00), `time_spent_minutes`, `is_bookmarked`, `notes`, `completed_at`, `last_accessed_at`, `created_at`, `updated_at`.
+   - Enforced `UNIQUE (user_id, resource_id)` for idempotent per-student progress upserts, plus indexes on `(user_id)`, `(user_id, status)`, `(resource_id)`, and `(user_id, last_accessed_at DESC)`.
+   - Configured Row Level Security (RLS) isolating student progress per authenticated user while permitting read audit access for admins.
+
+2. **Built Resource Progress Schemas & API Endpoints**:
+   - Schemas (`backend/schemas/resources.py`, `backend/schemas/__init__.py`): Added `ResourceProgressUpdateRequest`, `ResourceProgressItem`, `ResourceProgressSummary`, `ResourceProgressResponse`, `ResourceProgressListResponse`, and `VALID_PROGRESS_STATUSES`.
+   - Endpoints (`backend/routes/resources.py`):
+     - `GET /api/v1/resources/progress`: Returns the authenticated student's tracked resource progress ordered by `last_accessed_at` descending, optional filters (`status`, `resource_id`, `bookmarked_only`), pagination, and summary telemetry (`total_tracked`, `completed_count`, `in_progress_count`, `bookmarked_count`, `total_time_spent_minutes`, `average_progress_percentage`).
+     - `POST /api/v1/resources/{id}/progress`: Upserts student progress on resource `{id}`, merges partial updates, supports `increment_minutes`, auto-resolves catalog metadata from `learning_resources` / curated catalog, and auto-completes (`status='completed'`, `completed_at`) when `progress_percentage=100`.
+
+3. **Verification**:
+   - Authored `backend/tests/test_resource_progress.py` covering schema validation, OpenAPI route registration/ordering, UUID & custom resource upserts, incremental time tracking, auto-completion, bookmarking, filters, summary aggregation, and 401/422 error handling (**7 / 7 tests passed**).
+   - Ran full backend regression suites across resource progress, admin resources, exam dates/prefs/streak, settings, notifications, leaderboard, and admin controls (**94 / 94 tests passed**).
+   - Ran Postman smoke test runner (`backend/tests/run_postman_smoke_tests.py`): **29 / 29 passed (100.0%)**.
+
 
 
 
