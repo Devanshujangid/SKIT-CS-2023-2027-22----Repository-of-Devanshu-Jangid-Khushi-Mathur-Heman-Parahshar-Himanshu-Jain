@@ -3,12 +3,16 @@ Pydantic Schemas Package for Smart Learning Planner API.
 """
 
 from schemas.settings import (
+    DEFAULT_NOTIFICATION_PREFERENCES,
+    ExamDateEntrySchema,
     StudyHoursUpdateSchema,
     AcademicGoalsUpdateSchema,
     PasswordUpdateSchema,
     NotificationSettingsSchema,
     SettingsUpdateRequest,
     SettingsResponseSchema,
+    normalize_exam_dates,
+    merge_notification_preferences,
 )
 
 from schemas.notifications import (
@@ -33,6 +37,12 @@ from schemas.resources import (
     ResourceUpdateRequest,
     ResourceResponse,
     ResourceListResponse,
+    ResourceProgressUpdateRequest,
+    ResourceProgressItem,
+    ResourceProgressSummary,
+    ResourceProgressResponse,
+    ResourceProgressListResponse,
+    VALID_PROGRESS_STATUSES,
 )
 
 from schemas.admin import (
@@ -93,12 +103,16 @@ from schemas.admin_and_leaderboard import (
 
 __all__ = [
     # Settings Schemas
+    "DEFAULT_NOTIFICATION_PREFERENCES",
+    "ExamDateEntrySchema",
     "StudyHoursUpdateSchema",
     "AcademicGoalsUpdateSchema",
     "PasswordUpdateSchema",
     "NotificationSettingsSchema",
     "SettingsUpdateRequest",
     "SettingsResponseSchema",
+    "normalize_exam_dates",
+    "merge_notification_preferences",
     # Notification Schemas
     "NotificationCreateRequest",
     "NotificationResponse",
@@ -117,6 +131,12 @@ __all__ = [
     "ResourceUpdateRequest",
     "ResourceResponse",
     "ResourceListResponse",
+    "ResourceProgressUpdateRequest",
+    "ResourceProgressItem",
+    "ResourceProgressSummary",
+    "ResourceProgressResponse",
+    "ResourceProgressListResponse",
+    "VALID_PROGRESS_STATUSES",
     # Admin Student & Subject Schemas
     "StudentStatusUpdateRequest",
     "StudentAccountItem",

@@ -2,12 +2,12 @@
 import logging
 import os
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 _env_path = Path(__file__).resolve().parent / ".env"
 if _env_path.is_file():
@@ -141,7 +141,7 @@ async def create_admin_subject_alias(
 
 
 # ============================================================
-# PROFILE REQUEST MODEL
+# PROFILE REQUEST MODELS
 # ============================================================
 
 class ProfileCreateRequest(BaseModel):
@@ -151,6 +151,51 @@ class ProfileCreateRequest(BaseModel):
     goals: Union[str, List[str]]
     subjects: List[str] = Field(default_factory=list)
     goal_status: Optional[str] = "on_track"
+    exam_dates: Optional[Union[List[Dict[str, Any]], Dict[str, str]]] = None
+    notification_preferences: Optional[Dict[str, Any]] = None
+
+    @field_validator("exam_dates")
+    @classmethod
+    def validate_exam_dates(cls, value: Any) -> Optional[List[Dict[str, str]]]:
+        if value is None:
+            return None
+        from schemas.settings import normalize_exam_dates
+        return normalize_exam_dates(value)
+
+    @field_validator("notification_preferences")
+    @classmethod
+    def validate_notification_preferences(cls, value: Any) -> Optional[Dict[str, Any]]:
+        if value is None:
+            return None
+        from schemas.settings import merge_notification_preferences
+        return merge_notification_preferences(value)
+
+
+class ProfilePatchRequest(BaseModel):
+    email: Optional[EmailStr] = None
+    semester: Optional[int] = Field(None, ge=1, le=8)
+    study_hours_per_day: Optional[float] = Field(None, ge=0.5, le=16.0)
+    goals: Optional[Union[str, List[str]]] = None
+    subjects: Optional[List[str]] = None
+    goal_status: Optional[str] = None
+    exam_dates: Optional[Union[List[Dict[str, Any]], Dict[str, str]]] = None
+    notification_preferences: Optional[Dict[str, Any]] = None
+
+    @field_validator("exam_dates")
+    @classmethod
+    def validate_exam_dates(cls, value: Any) -> Optional[List[Dict[str, str]]]:
+        if value is None:
+            return None
+        from schemas.settings import normalize_exam_dates
+        return normalize_exam_dates(value)
+
+    @field_validator("notification_preferences")
+    @classmethod
+    def validate_notification_preferences(cls, value: Any) -> Optional[Dict[str, Any]]:
+        if value is None:
+            return None
+        from schemas.settings import merge_notification_preferences
+        return merge_notification_preferences(value)
 
 
 # ============================================================
@@ -249,6 +294,8 @@ async def create_or_update_profile(
             goals=goals_list,
             subjects=subjects_list,
             goal_status=payload.goal_status,
+            exam_dates=payload.exam_dates,
+            notification_preferences=payload.notification_preferences,
         )
 
         return {
@@ -266,6 +313,95 @@ async def create_or_update_profile(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to save student profile",
+        ) from exc
+
+
+@app.patch(
+    "/api/v1/profile",
+    status_code=status.HTTP_200_OK
+)
+async def patch_student_profile(
+    payload: ProfilePatchRequest,
+    user_data: dict = Depends(verify_clerk_token)
+):
+    clerk_id = user_data.get("sub")
+
+    if not clerk_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user ID is missing"
+        )
+
+    try:
+        db = get_db()
+
+        user_res = (
+            db.table("users")
+            .select("id, email, role")
+            .eq("clerk_id", clerk_id)
+            .limit(1)
+            .execute()
+        )
+
+        if user_res.data:
+            internal_user_id = user_res.data[0]["id"]
+        else:
+            fallback_email = payload.email or user_data.get("email") or f"{clerk_id}@clerk.user"
+            created_user = (
+                db.table("users")
+                .upsert(
+                    {
+                        "clerk_id": clerk_id,
+                        "email": str(fallback_email),
+                        "role": "student",
+                    },
+                    on_conflict="clerk_id",
+                )
+                .execute()
+            )
+            if not created_user.data:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to create or retrieve user",
+                )
+            internal_user_id = created_user.data[0]["id"]
+
+        goals_list = None
+        if payload.goals is not None:
+            if isinstance(payload.goals, list):
+                goals_list = payload.goals
+            else:
+                goals_list = [g.strip() for g in str(payload.goals).split(",") if g.strip()] or [str(payload.goals)]
+
+        from services.profile_service import update_student_profile_with_reevaluation
+
+        result = update_student_profile_with_reevaluation(
+            db=db,
+            user_id=internal_user_id,
+            new_study_hours=payload.study_hours_per_day,
+            semester=payload.semester,
+            goals=goals_list,
+            subjects=payload.subjects,
+            goal_status=payload.goal_status,
+            exam_dates=payload.exam_dates,
+            notification_preferences=payload.notification_preferences,
+        )
+
+        return {
+            "success": True,
+            "message": "Profile updated successfully",
+            "data": result["profile"],
+            "schedule_reevaluation": result.get("schedule_reevaluation"),
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        logger.exception("Failed to update student profile")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update student profile",
         ) from exc
 
 
@@ -323,9 +459,24 @@ async def get_student_profile(
                 "message": "No profile found for user"
             }
 
+        profile_data = dict(profile_res.data[0])
+        from schemas.settings import merge_notification_preferences
+        from services.streak_service import get_student_study_streak
+
+        if profile_data.get("exam_dates") is None:
+            profile_data["exam_dates"] = []
+        profile_data["notification_preferences"] = merge_notification_preferences(
+            profile_data.get("notification_preferences")
+        )
+
+        streak_info = get_student_study_streak(db=db, user_id=str(internal_user_id))
+        profile_data["streak_days"] = streak_info["current_streak"]
+        profile_data["study_streak"] = streak_info["current_streak"]
+        profile_data["longest_streak"] = streak_info["longest_streak"]
+
         return {
             "success": True,
-            "data": profile_res.data[0]
+            "data": profile_data
         }
 
     except HTTPException:

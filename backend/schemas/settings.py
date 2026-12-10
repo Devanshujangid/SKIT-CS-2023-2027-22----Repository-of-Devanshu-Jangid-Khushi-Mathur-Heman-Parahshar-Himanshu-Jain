@@ -9,8 +9,109 @@ Validates updates to:
 """
 
 import re
+from datetime import date
 from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+DEFAULT_NOTIFICATION_PREFERENCES: Dict[str, bool] = {
+    "upcoming_exam_reminders": True,
+    "task_deadline_alerts": True,
+    "weak_topic_revision_nudges": True,
+    "adaptive_schedule_updates": True,
+}
+
+
+class ExamDateEntrySchema(BaseModel):
+    """Validates an upcoming exam schedule entry persisted on student_profiles."""
+    subject: str = Field(..., min_length=1, max_length=150, description="Course or subject name")
+    exam_date: str = Field(..., description="Exam date in ISO YYYY-MM-DD format")
+
+    @field_validator("subject")
+    @classmethod
+    def clean_subject(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Exam subject cannot be empty")
+        return cleaned
+
+    @field_validator("exam_date")
+    @classmethod
+    def validate_exam_date_iso(cls, value: str) -> str:
+        cleaned = value.strip()
+        try:
+            parsed = date.fromisoformat(cleaned[:10])
+        except ValueError as exc:
+            raise ValueError(f"Invalid exam_date '{value}'. Expected YYYY-MM-DD format.") from exc
+        return parsed.isoformat()
+
+
+def normalize_exam_dates(raw_exam_dates: Any) -> List[Dict[str, str]]:
+    """
+    Normalizes exam_dates input (list of dicts or {subject: date} mapping)
+    into a validated, chronologically sorted list of {subject, exam_date} dicts.
+    """
+    if raw_exam_dates is None:
+        return []
+
+    candidates: List[Dict[str, str]] = []
+    if isinstance(raw_exam_dates, dict):
+        for subject_key, dt_val in raw_exam_dates.items():
+            subj = str(subject_key or "").strip()
+            dt_str = str(dt_val or "").strip()
+            if subj and dt_str:
+                candidates.append({"subject": subj, "exam_date": dt_str})
+    elif isinstance(raw_exam_dates, list):
+        for item in raw_exam_dates:
+            if isinstance(item, ExamDateEntrySchema):
+                candidates.append({"subject": item.subject, "exam_date": item.exam_date})
+            elif isinstance(item, dict):
+                subj = str(item.get("subject") or "").strip()
+                dt_str = str(item.get("exam_date") or item.get("date") or "").strip()
+                if subj and dt_str:
+                    candidates.append({"subject": subj, "exam_date": dt_str})
+
+    normalized: List[Dict[str, str]] = []
+    seen = set()
+    for entry in candidates:
+        validated = ExamDateEntrySchema(**entry)
+        dedup_key = (validated.subject.lower(), validated.exam_date)
+        if dedup_key not in seen:
+            seen.add(dedup_key)
+            normalized.append({"subject": validated.subject, "exam_date": validated.exam_date})
+
+    normalized.sort(key=lambda x: (x["exam_date"], x["subject"].lower()))
+    return normalized
+
+
+def merge_notification_preferences(
+    raw_prefs: Any,
+    existing_prefs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Merges notification preference updates against existing stored preferences
+    and canonical default flags.
+    """
+    merged: Dict[str, Any] = dict(DEFAULT_NOTIFICATION_PREFERENCES)
+    if isinstance(existing_prefs, dict):
+        for key, val in existing_prefs.items():
+            if val is not None:
+                merged[key] = val
+
+    if isinstance(raw_prefs, BaseModel):
+        raw_prefs = raw_prefs.model_dump(exclude_none=True)
+
+    if isinstance(raw_prefs, dict):
+        for key in DEFAULT_NOTIFICATION_PREFERENCES:
+            if key in raw_prefs and raw_prefs[key] is not None:
+                merged[key] = bool(raw_prefs[key])
+        for opt_key in ("daily_digest", "missed_session_alerts", "email_notifications"):
+            if opt_key in raw_prefs and raw_prefs[opt_key] is not None:
+                merged[opt_key] = bool(raw_prefs[opt_key])
+        if "lead_time_minutes" in raw_prefs and raw_prefs["lead_time_minutes"] is not None:
+            merged["lead_time_minutes"] = int(raw_prefs["lead_time_minutes"])
+
+    return merged
 
 
 # Common weak or trivially guessed passwords to reject
@@ -249,6 +350,22 @@ class NotificationSettingsSchema(BaseModel):
     """
     Validates student notification preferences and reminder intervals.
     """
+    upcoming_exam_reminders: bool = Field(
+        True,
+        description="Receive proactive alerts ahead of scheduled exam dates and revision milestones",
+    )
+    task_deadline_alerts: bool = Field(
+        True,
+        description="Get notified when daily study blocks or scheduled tasks are due soon",
+    )
+    weak_topic_revision_nudges: bool = Field(
+        True,
+        description="Receive targeted revision nudges whenever diagnostics flag a study deficit",
+    )
+    adaptive_schedule_updates: bool = Field(
+        True,
+        description="Stay informed when missed sessions are automatically re-balanced into future days",
+    )
     daily_digest: bool = Field(True, description="Receive daily morning study agenda digest")
     missed_session_alerts: bool = Field(True, description="Immediate alerts when a scheduled session is missed")
     email_notifications: bool = Field(False, description="Send periodic progress updates via email")

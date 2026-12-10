@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from auth import require_admin, require_student
 from database import get_db
 from schemas.leaderboard import UpdateGoalStatusRequest
+from services.streak_service import _empty_streak_summary, get_student_study_streak
 from services.weak_topics import compute_weak_topics
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ async def get_student_analytics_summary(
             .execute()
         )
         if not user_res.data:
+            empty_streak = _empty_streak_summary()
             return {
                 "success": True,
                 "overview": {
@@ -68,7 +70,11 @@ async def get_student_analytics_summary(
                     "total_tasks_count": 0,
                     "completion_percentage": 0,
                     "missed_tasks_count": 0,
+                    "streak_days": 0,
+                    "study_streak": 0,
+                    "longest_streak": 0,
                 },
+                "streak": empty_streak,
                 "subject_distribution": [],
                 "weekly_hours": [],
                 "diagnostic_topics": [],
@@ -200,6 +206,9 @@ async def get_student_analytics_summary(
         # Compute deterministic diagnostic topics if plan exists
         diagnostic_topics = compute_weak_topics(plan_data) if plan_data else []
 
+        # Compute study streak from study_sessions
+        streak_info = get_student_study_streak(db=db, user_id=user_id)
+
         return {
             "success": True,
             "role": user_payload.get("role", "student"),
@@ -211,7 +220,11 @@ async def get_student_analytics_summary(
                 "total_tasks_count": total_tasks,
                 "completion_percentage": completion_pct,
                 "missed_tasks_count": missed_tasks,
+                "streak_days": streak_info["current_streak"],
+                "study_streak": streak_info["current_streak"],
+                "longest_streak": streak_info["longest_streak"],
             },
+            "streak": streak_info,
             "subject_distribution": subject_distribution,
             "weekly_hours": [weekly_perf[d] for d in day_names],
             "diagnostic_topics": diagnostic_topics,
@@ -224,6 +237,55 @@ async def get_student_analytics_summary(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to generate analytics aggregation",
+        ) from exc
+
+
+@router.get("/streak")
+async def get_student_streak_endpoint(
+    user_payload: dict = Depends(require_student),
+):
+    """
+    Returns the authenticated student's study streak metrics computed from public.study_sessions.
+    Uses PostgreSQL RPC `get_student_study_streak` with deterministic Python fallback.
+    """
+    clerk_id = user_payload.get("sub")
+    if not clerk_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user Clerk ID is missing",
+        )
+
+    try:
+        db = get_db()
+        user_res = (
+            db.table("users")
+            .select("id")
+            .eq("clerk_id", clerk_id)
+            .limit(1)
+            .execute()
+        )
+        if not user_res.data:
+            return {
+                "success": True,
+                "user_id": None,
+                **_empty_streak_summary(),
+            }
+
+        user_id = str(user_res.data[0]["id"])
+        streak_info = get_student_study_streak(db=db, user_id=user_id)
+        return {
+            "success": True,
+            "user_id": user_id,
+            **streak_info,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to compute study streak")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to calculate study streak",
         ) from exc
 
 
