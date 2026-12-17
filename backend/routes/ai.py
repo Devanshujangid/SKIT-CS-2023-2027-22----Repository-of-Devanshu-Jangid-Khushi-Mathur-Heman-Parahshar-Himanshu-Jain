@@ -955,10 +955,19 @@ async def ai_chat(
         """
         # Build isolated, sanitized prompt with optional goal/rank telemetry
         user_prompt = build_conversational_context_prompt(
-            student_question=message,
-            goal_context=payload.goal_context or (student_context.get("goal_status") if isinstance(student_context, dict) else None),
-            rank_context=payload.rank_context or (student_context.get("leaderboard_rank") if isinstance(student_context, dict) else None),
-        )
+    student_question=message,
+    goal_context=payload.goal_context or (
+        student_context.get("goal_status")
+        if isinstance(student_context, dict)
+        else None
+    ),
+    rank_context=payload.rank_context or (
+        student_context.get("leaderboard_rank")
+        if isinstance(student_context, dict)
+        else None
+    ),
+    student_context=student_context,
+)
 
         system_instruction = (
             f"{MODULE_2_ASSISTANT_BASE_INSTRUCTION}\n"

@@ -507,7 +507,6 @@ class TestAssistantChatEndpointGuardrail(unittest.TestCase):
     def test_chat_endpoint_refuses_cake_recipe_query(self):
         response = self.client.post(
             "/api/v1/ai/chat",
-            json={"message": "Write me a recipe for cake"},
             json={"message": "Write me a recipe for cake", "stream": False}
         )
 
