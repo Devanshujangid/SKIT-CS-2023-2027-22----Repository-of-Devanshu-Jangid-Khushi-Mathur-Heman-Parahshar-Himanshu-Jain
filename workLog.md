@@ -1108,6 +1108,27 @@ The implementation is ready to be committed and pushed.
    - Ran full backend regression suites across resource progress, admin resources, exam dates/prefs/streak, settings, notifications, leaderboard, and admin controls (**94 / 94 tests passed**).
    - Ran Postman smoke test runner (`backend/tests/run_postman_smoke_tests.py`): **29 / 29 passed (100.0%)**.
 
+---
+
+## Task – Monthly Study Rollups & Week-over-Week Trend Deltas (Heman Parashar - Backend/DB)
+
+### Work Done
+
+1. **Extended `backend/migration/analytics_aggregations.sql`**:
+   - Added `public.get_monthly_study_rollups(p_user_id UUID, p_months INT DEFAULT 6)`: Aggregates `tasks` and `study_sessions` into trailing calendar months (`month_key`, `month_label`, `total_tasks`, `completed_tasks`, `missed_tasks`, `planned_hours`, `actual_hours`, `completion_rate`, `adherence_rate`, `study_session_hours`) using `Asia/Kolkata` timezone and regex-guarded duration parsing.
+   - Added `public.get_week_over_week_trends(p_user_id UUID)`: Compares the current ISO week (`Mon–Sun`) against the previous ISO week and returns `current_week`, `previous_week`, and `deltas` (`actual_hours_delta`, `actual_hours_pct_change`, `planned_hours_delta`, `completed_tasks_delta`, `completion_rate_delta`, `adherence_rate_delta`, and `direction`: `'up' | 'down' | 'flat'`).
+   - Extended `public.get_student_study_analytics(p_user_id UUID)` to return `monthly_rollups` and `week_over_week_trends` alongside `overview`, `subject_distribution`, and `weekly_performance`.
+   - Hardened execution grants (`REVOKE ALL ... FROM PUBLIC, anon; GRANT EXECUTE ... TO authenticated, service_role`).
+
+2. **Extended `GET /api/v1/analytics/summary` & Added `backend/services/analytics_service.py`**:
+   - Created `backend/services/analytics_service.py` with `compute_monthly_rollups`, `compute_week_over_week_trends`, `get_monthly_rollups`, and `get_week_over_week_trends` (Supabase RPC with deterministic Python fallback).
+   - Updated `GET /api/v1/analytics/summary` (`backend/routes/analytics.py`) with optional `months` query parameter (`1–24`, default `6`) returning `monthly_rollups`, `week_over_week_trends`, and overview trend fields (`wow_actual_hours_delta`, `wow_completion_rate_delta`, `wow_trend_direction`).
+
+3. **Verification**:
+   - Authored `backend/tests/test_analytics_monthly_wow.py` (**6 / 6 tests passed**) verifying multi-month rollups + session hours, upward/downward/cold-start WoW deltas, RPC + Python fallback, and `GET /api/v1/analytics/summary` integration.
+   - Ran combined backend unit test suite (**100 / 100 tests passed in 0.381s**).
+   - Ran Postman smoke test suite (`backend/tests/run_postman_smoke_tests.py`): **29 / 29 passed (100.0%)**.
+
 
 
 

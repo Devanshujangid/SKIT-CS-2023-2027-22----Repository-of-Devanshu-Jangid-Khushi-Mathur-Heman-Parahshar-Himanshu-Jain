@@ -10,6 +10,11 @@ from pydantic import BaseModel, Field
 from auth import require_admin, require_student
 from database import get_db
 from schemas.leaderboard import UpdateGoalStatusRequest
+from services.analytics_service import (
+    empty_week_over_week_trends,
+    get_monthly_rollups,
+    get_week_over_week_trends,
+)
 from services.streak_service import _empty_streak_summary, get_student_study_streak
 from services.weak_topics import compute_weak_topics
 
@@ -33,11 +38,13 @@ SUBJECT_PALETTE = [
 
 @router.get("/summary")
 async def get_student_analytics_summary(
+    months: int = Query(6, ge=1, le=24, description="Number of trailing months for monthly rollups"),
     user_payload: dict = Depends(require_student),
 ):
     """
     Returns aggregated study analytics for the authenticated student (Module 8 Analytics Dashboard).
-    Groups actual study minutes by subject, weekly performance, and task completion rates.
+    Groups actual study minutes by subject, weekly performance, monthly rollups,
+    week-over-week (WoW) trend deltas, and task completion rates.
     Accessible by: 'student' or 'admin' roles.
     """
     clerk_id = user_payload.get("sub")
@@ -46,6 +53,8 @@ async def get_student_analytics_summary(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authenticated user Clerk ID is missing",
         )
+
+    months_val = months if isinstance(months, int) else 6
 
     try:
         db = get_db()
@@ -60,6 +69,7 @@ async def get_student_analytics_summary(
         )
         if not user_res.data:
             empty_streak = _empty_streak_summary()
+            empty_wow = empty_week_over_week_trends()
             return {
                 "success": True,
                 "overview": {
@@ -73,23 +83,42 @@ async def get_student_analytics_summary(
                     "streak_days": 0,
                     "study_streak": 0,
                     "longest_streak": 0,
+                    "wow_actual_hours_delta": 0.0,
+                    "wow_completion_rate_delta": 0.0,
+                    "wow_trend_direction": "flat",
                 },
                 "streak": empty_streak,
                 "subject_distribution": [],
                 "weekly_hours": [],
+                "monthly_rollups": [],
+                "week_over_week_trends": empty_wow,
                 "diagnostic_topics": [],
             }
 
         user_id = str(user_res.data[0]["id"])
 
-        # 2. Retrieve student tasks for completion rate and minutes aggregation
+        # 2. Retrieve student tasks for completion rate, monthly rollups, WoW trends & minutes aggregation
         tasks_res = (
             db.table("tasks")
-            .select("id, title, description, scheduled_date, is_completed, completed_at")
+            .select("id, title, description, scheduled_date, is_completed, completed_at, created_at")
             .eq("user_id", user_id)
             .execute()
         )
-        tasks = tasks_res.data or []
+        tasks = tasks_res.data if isinstance(getattr(tasks_res, "data", None), list) else []
+
+        # 2b. Optionally retrieve study_sessions for monthly logged session hours fallback
+        study_sessions: List[Dict[str, Any]] = []
+        try:
+            sess_res = (
+                db.table("study_sessions")
+                .select("id, session_date, started_at, ended_at, completed_at, is_completed, duration_minutes, created_at")
+                .eq("user_id", user_id)
+                .execute()
+            )
+            if isinstance(getattr(sess_res, "data", None), list):
+                study_sessions = sess_res.data
+        except Exception:
+            study_sessions = []
 
         # 3. Retrieve active study plan for topic-level diagnostics
         plan_res = (
@@ -129,7 +158,7 @@ async def get_student_analytics_summary(
         for t in tasks:
             title = t.get("title") or "General Study: Core Topic"
             desc = t.get("description") or ""
-            is_done = bool(t.get("is_completed"))
+            is_done = bool(t.get("is_completed")) or (t.get("completed_at") is not None)
             sched_str = t.get("scheduled_date")
 
             # Extract subject from title (format: "Subject: Topic")
@@ -209,6 +238,21 @@ async def get_student_analytics_summary(
         # Compute study streak from study_sessions
         streak_info = get_student_study_streak(db=db, user_id=user_id)
 
+        # Compute monthly rollups & week-over-week trend deltas (RPC with Python fallback)
+        monthly_rollups = get_monthly_rollups(
+            db=db,
+            user_id=user_id,
+            tasks=tasks,
+            study_sessions=study_sessions,
+            months=months_val,
+        )
+        wow_trends = get_week_over_week_trends(
+            db=db,
+            user_id=user_id,
+            tasks=tasks,
+        )
+        wow_deltas = wow_trends.get("deltas") or {}
+
         return {
             "success": True,
             "role": user_payload.get("role", "student"),
@@ -223,10 +267,15 @@ async def get_student_analytics_summary(
                 "streak_days": streak_info["current_streak"],
                 "study_streak": streak_info["current_streak"],
                 "longest_streak": streak_info["longest_streak"],
+                "wow_actual_hours_delta": wow_deltas.get("actual_hours_delta", 0.0),
+                "wow_completion_rate_delta": wow_deltas.get("completion_rate_delta", 0.0),
+                "wow_trend_direction": wow_deltas.get("direction", "flat"),
             },
             "streak": streak_info,
             "subject_distribution": subject_distribution,
             "weekly_hours": [weekly_perf[d] for d in day_names],
+            "monthly_rollups": monthly_rollups,
+            "week_over_week_trends": wow_trends,
             "diagnostic_topics": diagnostic_topics,
         }
 
