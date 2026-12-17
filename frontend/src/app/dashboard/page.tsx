@@ -30,6 +30,7 @@ import FocusWeakTopicsWidget, {
 import E2EFlowTestModal from "@/components/E2EFlowTestModal";
 import DashboardNav from "@/components/DashboardNav";
 import GoalTrackingModal, { GoalMetrics } from "@/components/GoalTrackingModal";
+import StudyCalendarView, { CalendarExamDate } from "@/components/StudyCalendarView";
 import {
   BookOpen,
   Clock,
@@ -40,6 +41,8 @@ import {
   CheckSquare,
   Square,
   Calendar,
+  CalendarDays,
+  List,
   CheckCircle2,
   TrendingUp,
   Award,
@@ -73,6 +76,7 @@ interface UserProfileState {
   study_hours_per_day?: number;
   goals?: string;
   subjects?: string[];
+  exam_dates?: CalendarExamDate[] | Record<string, string>;
 }
 
 interface ScheduleTask {
@@ -83,6 +87,7 @@ interface ScheduleTask {
   duration_minutes: number;
   priority: "high" | "medium" | "low";
   completed?: boolean;
+  scheduledDate?: string;
   execution?: TaskExecutionData;
 }
 
@@ -373,6 +378,7 @@ export default function DashboardPage() {
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [selectedDay, setSelectedDay] = useState<number>(1);
+  const [scheduleViewMode, setScheduleViewMode] = useState<"schedule" | "calendar">("schedule");
   const [completedTaskIds, setCompletedTaskIds] = useState<string[]>([
     "e2e-task-cn-1",
     "e2e-task-dsa-1",
@@ -1703,6 +1709,42 @@ export default function DashboardPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 print:hidden">
+                      {/* View Switcher Tabs (7-Day Schedule | Calendar View) */}
+                      <div
+                        role="tablist"
+                        aria-label="Schedule view mode"
+                        className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 print:hidden"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={scheduleViewMode === "schedule"}
+                          onClick={() => setScheduleViewMode("schedule")}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                            scheduleViewMode === "schedule"
+                              ? "bg-white text-indigo-700 shadow-2xs"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          <List className="h-3.5 w-3.5" />
+                          <span>7-Day Schedule</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={scheduleViewMode === "calendar"}
+                          onClick={() => setScheduleViewMode("calendar")}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                            scheduleViewMode === "calendar"
+                              ? "bg-white text-indigo-700 shadow-2xs"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          <CalendarDays className="h-3.5 w-3.5" />
+                          <span>Calendar View</span>
+                        </button>
+                      </div>
+
                       <button
                         type="button"
                         onClick={handleGeneratePlan}
@@ -1771,44 +1813,55 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              {/* 7-Day Navigation Tabs */}
-              <div className="mt-6 flex items-center gap-2 overflow-x-auto pb-2 border-t border-slate-100 pt-4 print:hidden hide-scrollbar">
-                {activeSchedule.map((d) => {
-                  const dayTasks = d.tasks;
-                  const dayDone = dayTasks.filter((t) => completedTaskIds.includes(t.id)).length;
-                  const isAllDone = dayTasks.length > 0 && dayDone === dayTasks.length;
-                  const isSelected = selectedDay === d.dayNumber;
+              {/* 7-Day Navigation Tabs (only in 7-Day Schedule mode) */}
+              {scheduleViewMode === "schedule" && (
+                <div className="mt-6 flex items-center gap-2 overflow-x-auto pb-2 border-t border-slate-100 pt-4 print:hidden hide-scrollbar">
+                  {activeSchedule.map((d) => {
+                    const dayTasks = d.tasks;
+                    const dayDone = dayTasks.filter((t) => completedTaskIds.includes(t.id)).length;
+                    const isAllDone = dayTasks.length > 0 && dayDone === dayTasks.length;
+                    const isSelected = selectedDay === d.dayNumber;
 
-                  return (
-                    <button
-                      key={d.dayNumber}
-                      onClick={() => setSelectedDay(d.dayNumber)}
-                      className={`flex shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all cursor-pointer border whitespace-nowrap ${
-                        isSelected
-                          ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
-                          : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300"
-                        }`}
-                    >
-                      <span>{d.dayName}</span>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                    return (
+                      <button
+                        key={d.dayNumber}
+                        onClick={() => setSelectedDay(d.dayNumber)}
+                        className={`flex shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all cursor-pointer border whitespace-nowrap ${
                           isSelected
-                            ? "bg-indigo-700 text-indigo-100"
-                            : isAllDone
-                              ? "bg-emerald-100 text-emerald-700"
-                              : "bg-slate-200 text-slate-600"
-                        }`}
+                            ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300"
+                          }`}
                       >
-                        {isAllDone ? "✓" : `${dayDone}/${dayTasks.length}`}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                        <span>{d.dayName}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                            isSelected
+                              ? "bg-indigo-700 text-indigo-100"
+                              : isAllDone
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-slate-200 text-slate-600"
+                          }`}
+                        >
+                          {isAllDone ? "✓" : `${dayDone}/${dayTasks.length}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            {/* Daily Schedule Task List */}
-            {currentDaySchedule && (
+            {/* Schedule Content: Either 7-Day Daily Task List or Interactive Monthly Calendar View */}
+            {scheduleViewMode === "calendar" ? (
+              <StudyCalendarView
+                schedule={activeSchedule}
+                completedTaskIds={completedTaskIds}
+                taskExecutions={taskExecutions}
+                examDates={userProfile?.exam_dates}
+                onSelectTask={handleOpenExecutionModal}
+              />
+            ) : (
+              currentDaySchedule && (
               <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4">
                   <div>
@@ -1951,7 +2004,7 @@ export default function DashboardPage() {
                   })}
                 </div>
               </div>
-            )}
+            ))}
 
             {/* Monthly Milestones & Study Tips Grid (when present in plan) */}
             {(monthlyMilestones.length > 0 || studyTips.length > 0) && (

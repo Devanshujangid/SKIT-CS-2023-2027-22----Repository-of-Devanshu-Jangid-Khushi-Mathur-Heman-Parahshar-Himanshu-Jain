@@ -8,6 +8,7 @@ import { API_BASE_URL } from "@/lib/api";
 import {
   BarChart,
   Bar,
+  ComposedChart,
   LineChart,
   Line,
   AreaChart,
@@ -29,6 +30,7 @@ import {
 } from "recharts";
 import {
   TrendingUp,
+  TrendingDown,
   Clock,
   CheckCircle2,
   AlertTriangle,
@@ -45,7 +47,18 @@ import {
   Zap,
   RefreshCw,
   Wifi,
+  Activity,
 } from "lucide-react";
+import {
+  BENCHMARK_LEARNING_TRENDS,
+  BENCHMARK_MONTHLY_PERFORMANCE,
+  LearningTrendPoint,
+  MonthlyPerformancePoint,
+  computeLearningTrendDeltas,
+  computeMonthlySummaryStats,
+  normalizeLearningTrends,
+  normalizeMonthlyPerformance,
+} from "@/lib/analyticsRollups";
 
 // Default/fallback weekly study hours data (Scheduled vs Actual)
 const BENCHMARK_WEEKLY_HOURS = [
@@ -160,6 +173,12 @@ export default function AnalyticsPage() {
   const [weeklyHoursData, setWeeklyHoursData] = useState(BENCHMARK_WEEKLY_HOURS);
   const [subjectDistribution, setSubjectDistribution] = useState(BENCHMARK_SUBJECTS);
   const [diagnosticTopics, setDiagnosticTopics] = useState(BENCHMARK_TOPICS_BREAKDOWN);
+  const [monthlyPerformance, setMonthlyPerformance] = useState<MonthlyPerformancePoint[]>(
+    BENCHMARK_MONTHLY_PERFORMANCE
+  );
+  const [learningTrends, setLearningTrends] = useState<LearningTrendPoint[]>(
+    BENCHMARK_LEARNING_TRENDS
+  );
   const [totalScheduledHours, setTotalScheduledHours] = useState(34.5);
   const [totalActualHours, setTotalActualHours] = useState(30.8);
   const [adherenceRate, setAdherenceRate] = useState(89);
@@ -179,23 +198,67 @@ export default function AnalyticsPage() {
         return;
       }
 
-      // Fetch active plan data
-      const plansRes = await fetch(`${API_BASE_URL}/api/v1/plans`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-      });
-
-      // Fetch deterministic weak topics
-      const weakRes = await fetch(`${API_BASE_URL}/api/v1/plans/weak-topics`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-      });
+      // Fetch active plan data, deterministic weak topics, and analytics summary in parallel
+      const [plansRes, weakRes, summaryRes] = await Promise.all([
+        fetch(`${API_BASE_URL}/api/v1/plans`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+        }),
+        fetch(`${API_BASE_URL}/api/v1/plans/weak-topics`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+        }),
+        fetch(`${API_BASE_URL}/api/v1/analytics/summary`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+        }),
+      ]);
 
       let hasLivePlan = false;
+
+      if (summaryRes.ok) {
+        const summaryJson = await summaryRes.json();
+        if (summaryJson && typeof summaryJson === "object") {
+          setMonthlyPerformance(normalizeMonthlyPerformance(summaryJson));
+          setLearningTrends(normalizeLearningTrends(summaryJson));
+
+          const ov = summaryJson.overview;
+          if (ov && typeof ov === "object" && (ov.total_tasks_count > 0 || ov.total_scheduled_hours > 0)) {
+            setTotalScheduledHours(Number(ov.total_scheduled_hours ?? 0));
+            setTotalActualHours(Number(ov.total_actual_hours ?? 0));
+            setAdherenceRate(Number(ov.adherence_rate ?? 0));
+            setCompletedTasksCount(Number(ov.completed_tasks_count ?? 0));
+            setTotalTasksCount(Number(ov.total_tasks_count ?? 0));
+            setCompletionPercentage(Number(ov.completion_percentage ?? 0));
+            hasLivePlan = true;
+          }
+
+          if (Array.isArray(summaryJson.weekly_hours) && summaryJson.weekly_hours.length > 0) {
+            const hasNonZeroHours = summaryJson.weekly_hours.some(
+              (d: any) => Number(d.scheduled || 0) > 0 || Number(d.actual || 0) > 0
+            );
+            if (hasNonZeroHours) {
+              setWeeklyHoursData(summaryJson.weekly_hours);
+              hasLivePlan = true;
+            }
+          }
+
+          if (Array.isArray(summaryJson.subject_distribution) && summaryJson.subject_distribution.length > 0) {
+            setSubjectDistribution(summaryJson.subject_distribution);
+            hasLivePlan = true;
+          }
+
+          if (summaryJson.success) {
+            hasLivePlan = true;
+          }
+        }
+      }
 
       if (plansRes.ok) {
         const plansJson = await plansRes.json();
@@ -325,6 +388,9 @@ export default function AnalyticsPage() {
   const filteredTopics = selectedSubjectFilter === "All"
     ? diagnosticTopics
     : diagnosticTopics.filter((t) => t.subject === selectedSubjectFilter);
+
+  const monthlyStats = computeMonthlySummaryStats(monthlyPerformance);
+  const trendDeltas = computeLearningTrendDeltas(learningTrends);
 
   return (
     <main className="min-h-screen bg-slate-50 p-4 sm:p-6 lg:p-8">
@@ -742,6 +808,288 @@ export default function AnalyticsPage() {
             </div>
           </div>
         </div>
+
+        {/* Monthly Performance & Multi-Week Learning Trends */}
+        <section
+          aria-label="Monthly performance and multi-week learning trends"
+          className="grid grid-cols-1 lg:grid-cols-2 gap-6"
+        >
+          {/* Card 5: Monthly Performance */}
+          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs flex flex-col justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-indigo-600" />
+                  <h2 className="text-lg font-bold text-slate-900">Monthly Performance</h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Planned vs. actual study hours with weekly adherence percentage
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 border border-indigo-100 px-2.5 py-1 text-xs font-semibold text-indigo-700">
+                  <Clock className="h-3.5 w-3.5 text-indigo-600" />
+                  {monthlyStats.totalActualHours}h / {monthlyStats.totalPlannedHours}h
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                  {monthlyStats.averageAdherence}% avg adherence
+                </span>
+              </div>
+            </div>
+
+            {isLoadingLive ? (
+              <div
+                aria-label="Loading monthly performance chart"
+                className="h-64 w-full rounded-2xl bg-slate-100 animate-pulse p-4 flex flex-col justify-end gap-3"
+              >
+                <div className="flex items-end gap-3 h-44">
+                  <div className="flex-1 h-28 rounded-t-lg bg-slate-200" />
+                  <div className="flex-1 h-36 rounded-t-lg bg-slate-200" />
+                  <div className="flex-1 h-24 rounded-t-lg bg-slate-200" />
+                  <div className="flex-1 h-32 rounded-t-lg bg-slate-200" />
+                </div>
+                <div className="h-3 w-full rounded bg-slate-200" />
+              </div>
+            ) : monthlyPerformance.length === 0 ? (
+              <div className="h-64 w-full rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 flex flex-col items-center justify-center p-6 text-center">
+                <Calendar className="h-8 w-8 text-slate-300 mb-2" />
+                <p className="text-sm font-semibold text-slate-700">No monthly performance data yet</p>
+                <p className="mt-1 text-xs text-slate-500 max-w-xs">
+                  Complete study sessions in your dashboard schedule to populate your monthly planned vs. actual rollup.
+                </p>
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                {isMounted ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart
+                      data={monthlyPerformance}
+                      margin={{ top: 10, right: 8, left: -16, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                      <XAxis dataKey="label" tick={{ fill: "#64748B", fontSize: 11 }} stroke="#CBD5E1" />
+                      <YAxis
+                        yAxisId="hours"
+                        tick={{ fill: "#64748B", fontSize: 11 }}
+                        stroke="#CBD5E1"
+                        domain={[0, "auto"]}
+                      />
+                      <YAxis
+                        yAxisId="pct"
+                        orientation="right"
+                        domain={[0, 100]}
+                        tick={{ fill: "#64748B", fontSize: 11 }}
+                        stroke="#CBD5E1"
+                        tickFormatter={(v) => `${v}%`}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#0F172A",
+                          borderRadius: "10px",
+                          border: "none",
+                          color: "#FFF",
+                          fontSize: "12px",
+                        }}
+                        formatter={(val: any, name: any) => {
+                          if (name === "completionRate") return [`${val}%`, "Adherence Rate"];
+                          return [`${val} hrs`, name === "plannedHours" ? "Planned Hours" : "Actual Hours"];
+                        }}
+                      />
+                      <Legend
+                        wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }}
+                        formatter={(value) => {
+                          if (value === "plannedHours") return "Planned Hours";
+                          if (value === "actualHours") return "Actual Hours";
+                          if (value === "completionRate") return "Adherence %";
+                          return value;
+                        }}
+                      />
+                      <Bar
+                        yAxisId="hours"
+                        dataKey="plannedHours"
+                        fill="#818CF8"
+                        radius={[6, 6, 0, 0]}
+                        barSize={18}
+                      />
+                      <Bar
+                        yAxisId="hours"
+                        dataKey="actualHours"
+                        fill="#10B981"
+                        radius={[6, 6, 0, 0]}
+                        barSize={18}
+                      />
+                      <Line
+                        yAxisId="pct"
+                        type="monotone"
+                        dataKey="completionRate"
+                        stroke="#F59E0B"
+                        strokeWidth={2.5}
+                        dot={{ r: 4, fill: "#F59E0B" }}
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="h-full flex items-center justify-center text-slate-400 text-xs">
+                    Loading monthly performance...
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Card 6: Multi-Week Learning Trends */}
+          <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs flex flex-col justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Activity className="h-4 w-4 text-indigo-600" />
+                  <h2 className="text-lg font-bold text-slate-900">Multi-Week Learning Trends</h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Week-over-week study hours and completion consistency trajectory
+                </p>
+              </div>
+
+              {/* Week-over-week Delta Badges */}
+              <div className="flex flex-wrap items-center gap-2">
+                {trendDeltas.hoursDeltaPercent !== null ? (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-semibold ${
+                      trendDeltas.hoursDeltaPercent >= 0
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-rose-50 text-rose-700 border-rose-200"
+                    }`}
+                  >
+                    {trendDeltas.hoursDeltaPercent >= 0 ? (
+                      <TrendingUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <TrendingDown className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {trendDeltas.hoursDeltaPercent >= 0 ? "+" : ""}
+                      {trendDeltas.hoursDeltaPercent}% hrs vs last wk
+                    </span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600">
+                    {trendDeltas.latestHours}h latest week
+                  </span>
+                )}
+
+                {trendDeltas.consistencyDeltaPoints !== null && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-semibold ${
+                      trendDeltas.consistencyDeltaPoints >= 0
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-rose-50 text-rose-700 border-rose-200"
+                    }`}
+                  >
+                    {trendDeltas.consistencyDeltaPoints >= 0 ? (
+                      <TrendingUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <TrendingDown className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {trendDeltas.consistencyDeltaPoints >= 0 ? "+" : ""}
+                      {trendDeltas.consistencyDeltaPoints}% vs last week
+                    </span>
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {isLoadingLive ? (
+              <div
+                aria-label="Loading multi-week learning trends chart"
+                className="h-64 w-full rounded-2xl bg-slate-100 animate-pulse p-4 flex flex-col justify-between"
+              >
+                <div className="h-4 w-1/2 rounded bg-slate-200" />
+                <div className="h-36 w-full rounded-xl bg-slate-200" />
+                <div className="h-3 w-full rounded bg-slate-200" />
+              </div>
+            ) : learningTrends.length === 0 ? (
+              <div className="h-64 w-full rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 flex flex-col items-center justify-center p-6 text-center">
+                <Activity className="h-8 w-8 text-slate-300 mb-2" />
+                <p className="text-sm font-semibold text-slate-700">No multi-week trend data yet</p>
+                <p className="mt-1 text-xs text-slate-500 max-w-xs">
+                  Your multi-week study hours and consistency line will appear once weekly sessions are tracked.
+                </p>
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                {isMounted ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart
+                      data={learningTrends}
+                      margin={{ top: 10, right: 8, left: -16, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                      <XAxis dataKey="week" tick={{ fill: "#64748B", fontSize: 11 }} stroke="#CBD5E1" />
+                      <YAxis
+                        yAxisId="hours"
+                        tick={{ fill: "#64748B", fontSize: 11 }}
+                        stroke="#CBD5E1"
+                        domain={[0, "auto"]}
+                      />
+                      <YAxis
+                        yAxisId="consistency"
+                        orientation="right"
+                        domain={[0, 100]}
+                        tick={{ fill: "#64748B", fontSize: 11 }}
+                        stroke="#CBD5E1"
+                        tickFormatter={(v) => `${v}%`}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "#0F172A",
+                          borderRadius: "10px",
+                          border: "none",
+                          color: "#FFF",
+                          fontSize: "12px",
+                        }}
+                        formatter={(val: any, name: any) => {
+                          if (name === "completionRate") return [`${val}%`, "Completion Consistency"];
+                          return [`${val} hrs`, "Study Hours"];
+                        }}
+                      />
+                      <Legend
+                        wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }}
+                        formatter={(value) => {
+                          if (value === "studyHours") return "Study Hours";
+                          if (value === "completionRate") return "Consistency %";
+                          return value;
+                        }}
+                      />
+                      <Line
+                        yAxisId="hours"
+                        type="monotone"
+                        dataKey="studyHours"
+                        stroke="#6366F1"
+                        strokeWidth={2.5}
+                        dot={{ r: 4, fill: "#6366F1" }}
+                        activeDot={{ r: 6 }}
+                      />
+                      <Line
+                        yAxisId="consistency"
+                        type="monotone"
+                        dataKey="completionRate"
+                        stroke="#10B981"
+                        strokeWidth={2.5}
+                        dot={{ r: 4, fill: "#10B981" }}
+                        activeDot={{ r: 6 }}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="h-full flex items-center justify-center text-slate-400 text-xs">
+                    Loading learning trends...
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
 
         {/* Deterministic Diagnostic Telemetry Table */}
         <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
