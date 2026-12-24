@@ -1129,6 +1129,28 @@ The implementation is ready to be committed and pushed.
    - Ran combined backend unit test suite (**100 / 100 tests passed in 0.381s**).
    - Ran Postman smoke test suite (`backend/tests/run_postman_smoke_tests.py`): **29 / 29 passed (100.0%)**.
 
+---
+
+## Task – Quiz Attempts Table, Migration & Submission/History Endpoints (Heman Parashar - Backend/DB)
+
+### Work Done
+
+1. **Created `public.quiz_attempts` Table & Migration**:
+   - Migration file: `backend/migration/quiz_attempts.sql` and synchronized `backend/schema.sql`.
+   - Columns: `id` (UUID PK), `user_id` (FK `users.id` ON DELETE CASCADE), `quiz_title`, `subject`, `topic`, `difficulty` (`beginner`, `intermediate`, `advanced`, `exam_level`), `total_questions`, `correct_answers`, `score_percentage`, `pass_threshold_percentage`, `passed`, `time_taken_seconds`, `answers` (JSONB), `weak_concepts` (`TEXT[]`), `created_at`.
+   - Added indexes on `(user_id, created_at DESC)`, `(user_id, subject)`, and `(user_id, passed)`, plus Row Level Security (RLS) isolating attempts per authenticated student and permitting admin audit reads.
+
+2. **Built Quiz Schemas & FastAPI Router**:
+   - Schemas (`backend/schemas/quizzes.py`, `backend/schemas/__init__.py`): Added `QuizAnswerSubmissionItem`, `QuizSubmitRequest` (supports both per-question server grading and aggregate score submission, plus `target_subject`/`target_topic` aliases), `QuizAttemptItem`, `QuizSubmitResponse`, `QuizHistorySummary`, and `QuizHistoryResponse`.
+   - Router (`backend/routes/quizzes.py`, registered in `backend/main.py`):
+     - `POST /api/v1/quizzes/submit` (HTTP 201): Grades submitted answers, extracts missed `tested_concept`s as `weak_concepts`, calculates `score_percentage` and `passed`, persists into `public.quiz_attempts`, and returns targeted feedback.
+     - `GET /api/v1/quizzes/history` (HTTP 200): Returns paginated attempt history ordered by recency, optional filters (`subject`, `difficulty`, `passed_only`), and summary telemetry (`total_attempts`, `passed_count`, `failed_count`, `pass_rate_percentage`, `average_score_percentage`, `best_score_percentage`, `total_questions_answered`, `subjects_attempted`, `recent_weak_concepts`).
+
+3. **Verification**:
+   - Authored `backend/tests/test_quiz_attempts.py` (**5 / 5 tests passed**) covering schema grading/validation, OpenAPI registration, weak-concept extraction, passed/failed submission flows, history summary aggregation, and filters.
+   - Ran combined backend unit test suite (**105 / 105 tests passed in 0.419s**).
+   - Ran Postman smoke test suite (`backend/tests/run_postman_smoke_tests.py`): **29 / 29 passed (100.0%)**.
+
 
 
 

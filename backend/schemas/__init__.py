@@ -50,6 +50,16 @@ from schemas.resources import (
     VALID_PROGRESS_STATUSES,
 )
 
+from schemas.quizzes import (
+    VALID_QUIZ_DIFFICULTIES,
+    QuizAnswerSubmissionItem,
+    QuizSubmitRequest,
+    QuizAttemptItem,
+    QuizSubmitResponse,
+    QuizHistorySummary,
+    QuizHistoryResponse,
+)
+
 from schemas.admin import (
     StudentStatusUpdateRequest,
     StudentAccountItem,
@@ -147,6 +157,14 @@ __all__ = [
     "ResourceProgressResponse",
     "ResourceProgressListResponse",
     "VALID_PROGRESS_STATUSES",
+    # Quiz Schemas
+    "VALID_QUIZ_DIFFICULTIES",
+    "QuizAnswerSubmissionItem",
+    "QuizSubmitRequest",
+    "QuizAttemptItem",
+    "QuizSubmitResponse",
+    "QuizHistorySummary",
+    "QuizHistoryResponse",
     # Admin Student & Subject Schemas
     "StudentStatusUpdateRequest",
     "StudentAccountItem",
