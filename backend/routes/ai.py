@@ -5,7 +5,14 @@ import logging
 import os
 import time
 from typing import Any, Dict, Optional
+from pydantic import ValidationError
 
+from prompts.assistant import (
+    GenerateQuizRequestInput,
+    GENERATE_QUIZ_SYSTEM_INSTRUCTION,
+    build_assistant_prompt,
+    validate_quiz_output,
+)
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
@@ -278,7 +285,25 @@ def generate_gemini_response(
         f"Gemini API failed after {max_attempts} attempts: {last_error}"
     )
 
+@router.post("/quiz/generate")
+async def generate_diagnostic_quiz(payload: GenerateQuizRequestInput):
+    try:
+        prompt = build_assistant_prompt("generate_quiz", payload)
 
+        raw_response = generate_gemini_response(
+            prompt,
+            GENERATE_QUIZ_SYSTEM_INSTRUCTION,
+        )
+
+        validated_quiz = validate_quiz_output(raw_response)
+
+        return validated_quiz.model_dump()
+
+    except (json.JSONDecodeError, ValidationError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Invalid quiz response from AI: {str(exc)}",
+        )
 # ------------------------------------------------------------------
 # JSON parsing helper
 # ------------------------------------------------------------------
