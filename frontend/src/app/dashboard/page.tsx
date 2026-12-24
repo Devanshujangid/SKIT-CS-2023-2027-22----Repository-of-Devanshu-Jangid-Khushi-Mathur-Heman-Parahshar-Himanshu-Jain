@@ -16,6 +16,15 @@ import {
   loadResourceProgress,
   normalizeResource,
 } from "@/lib/resources";
+import {
+  OPEN_AI_ASSISTANT_EVENT,
+  QUIZ_HISTORY_EVENT,
+  QUIZ_HISTORY_STORAGE_KEY,
+  QuizAttemptRecord,
+  computeQuizStats,
+  loadQuizHistory,
+  normalizeBackendQuizHistory,
+} from "@/lib/quizzes";
 import TaskExecutionModal, {
   TaskExecutionData,
   TaskExecutionStatus,
@@ -454,6 +463,8 @@ export default function DashboardPage() {
   const [isLoadingRecommendations, setIsLoadingRecommendations] = useState<boolean>(true);
   const [recommendationsError, setRecommendationsError] = useState<string | null>(null);
   const [resourceProgress, setResourceProgress] = useState<ResourceProgressMap>({});
+  const [quizHistory, setQuizHistory] = useState<QuizAttemptRecord[]>([]);
+  const [isLoadingQuizzes, setIsLoadingQuizzes] = useState<boolean>(false);
 
   // Sync resource progress from localStorage (slp_resource_progress)
   useEffect(() => {
@@ -1316,6 +1327,61 @@ export default function DashboardPage() {
     }
   };
 
+  // Fetch quiz history from GET /api/v1/quizzes/history (falling back to slp_quiz_history)
+  const fetchQuizHistory = async () => {
+    setIsLoadingQuizzes(true);
+    try {
+      const token = await getToken().catch(() => null);
+      if (token) {
+        const response = await fetch(`${API_BASE_URL}/api/v1/quizzes/history`, {
+          method: "GET",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+        });
+        if (response.ok) {
+          const data = await response.json();
+          const backendHistory = normalizeBackendQuizHistory(data);
+          if (backendHistory.length > 0) {
+            setQuizHistory(backendHistory);
+            return;
+          }
+        }
+      }
+    } catch {
+      // Gracefully fall back to localStorage quiz history
+    } finally {
+      setIsLoadingQuizzes(false);
+    }
+
+    setQuizHistory(loadQuizHistory());
+  };
+
+  // Sync quiz history whenever a quiz completes inside QuizModal / AiAssistantDrawer
+  useEffect(() => {
+    setQuizHistory(loadQuizHistory());
+
+    const handleQuizUpdate = () => {
+      fetchQuizHistory();
+      fetchWeakTopics();
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === QUIZ_HISTORY_STORAGE_KEY) {
+        setQuizHistory(loadQuizHistory());
+      }
+    };
+
+    window.addEventListener(QUIZ_HISTORY_EVENT, handleQuizUpdate);
+    window.addEventListener("storage", handleStorage);
+    window.addEventListener("focus", handleQuizUpdate);
+    return () => {
+      window.removeEventListener(QUIZ_HISTORY_EVENT, handleQuizUpdate);
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener("focus", handleQuizUpdate);
+    };
+  }, [isAuthLoaded, isSignedIn]);
+
   // Trigger live data fetch on mount & whenever auth is ready
   useEffect(() => {
     if (isAuthLoaded) {
@@ -1325,6 +1391,7 @@ export default function DashboardPage() {
       fetchAdaptiveStatus();
       fetchWeakTopics();
       fetchGoalMetrics();
+      fetchQuizHistory();
     } else {
       // Fallback timer if auth load takes long
       const timer = setTimeout(() => {
@@ -2051,6 +2118,95 @@ export default function DashboardPage() {
           </section>
         )}
 
+        {/* Quiz Performance Summary Widget */}
+        {(() => {
+          const quizStats = computeQuizStats(quizHistory);
+          const latest = quizStats.latestAttempt;
+          return (
+            <section
+              aria-label="Quiz performance"
+              className="rounded-2xl bg-white p-5 sm:p-6 shadow-sm border border-slate-100 print:hidden"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 border border-indigo-100">
+                    <Sparkles className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                      Quiz Performance
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Track your AI diagnostic quiz mastery across weak topics.
+                    </p>
+                  </div>
+                </div>
+
+                {quizStats.totalCompleted > 0 && latest ? (
+                  <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+                    <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 px-3.5 py-2 text-center">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">
+                        Avg Score
+                      </p>
+                      <p className="text-lg font-extrabold text-indigo-950">
+                        {quizStats.averageScore}%
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-center">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Completed
+                      </p>
+                      <p className="text-lg font-extrabold text-slate-900">
+                        {quizStats.totalCompleted}
+                      </p>
+                    </div>
+                    <div
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                        latest.percentage >= 70
+                          ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                          : "bg-amber-50 text-amber-800 border-amber-200"
+                      }`}
+                    >
+                      <Award className="h-4 w-4 shrink-0" />
+                      <span>
+                        {latest.topic}: <strong>{latest.percentage}%</strong>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.dispatchEvent(new CustomEvent(OPEN_AI_ASSISTANT_EVENT))
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors cursor-pointer shadow-xs"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>Take Another Quiz</span>
+                    </button>
+                  </div>
+                ) : isLoadingQuizzes ? (
+                  <div className="h-10 w-48 rounded-xl bg-slate-100 animate-pulse" />
+                ) : (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <p className="text-xs sm:text-sm text-slate-500">
+                      No quizzes taken yet — ask the AI Assistant for a quiz!
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.dispatchEvent(new CustomEvent(OPEN_AI_ASSISTANT_EVENT))
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors cursor-pointer shadow-xs shrink-0"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>Open AI Assistant</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+          );
+        })()}
+
         {/* Focus & Weak Topics Dashboard Widget */}
         <div className="print:hidden">
           <FocusWeakTopicsWidget
@@ -2380,6 +2536,24 @@ function DashboardSkeleton({ onToggleLoading }: { onToggleLoading?: () => void }
             <div className="h-16 w-full bg-slate-100 rounded-xl" />
             <div className="h-16 w-full bg-slate-100 rounded-xl" />
             <div className="h-16 w-full bg-slate-100 rounded-xl" />
+          </div>
+        </section>
+
+        {/* Quiz Performance Skeleton */}
+        <section className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 print:hidden">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="h-11 w-11 rounded-xl bg-slate-200 shrink-0" />
+              <div className="space-y-2">
+                <div className="h-5 w-36 rounded bg-slate-200" />
+                <div className="h-3.5 w-56 rounded bg-slate-100" />
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <div className="h-12 w-24 rounded-xl bg-slate-200" />
+              <div className="h-12 w-24 rounded-xl bg-slate-200" />
+              <div className="h-10 w-36 rounded-xl bg-slate-200" />
+            </div>
           </div>
         </section>
 

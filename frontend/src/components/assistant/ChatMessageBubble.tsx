@@ -10,8 +10,10 @@ import {
   Sparkles, 
   RotateCcw, 
   AlertCircle,
-  GraduationCap
+  GraduationCap,
+  PlayCircle
 } from "lucide-react";
+import { QuizData } from "@/lib/quizzes";
 
 export interface ChatCourseRecommendation {
   "Course Name": string;
@@ -31,6 +33,7 @@ export interface ChatMessage {
   keyPoints?: string[];
   followUpSuggestion?: string;
   recommendations?: ChatCourseRecommendation[];
+  quiz?: QuizData;
   timestamp: string;
   isError?: boolean;
 }
@@ -39,12 +42,14 @@ interface ChatMessageBubbleProps {
   message: ChatMessage;
   onSelectSuggestion?: (suggestion: string) => void;
   onRetry?: () => void;
+  onStartQuiz?: (quiz: QuizData) => void;
 }
 
 export default function ChatMessageBubble({
   message,
   onSelectSuggestion,
   onRetry,
+  onStartQuiz,
 }: ChatMessageBubbleProps) {
   const isUser = message.sender === "user";
 
@@ -93,6 +98,39 @@ export default function ChatMessageBubble({
           <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
             {message.text}
           </div>
+
+          {/* Interactive Quiz CTA Card (replaces raw JSON payloads) */}
+          {message.quiz && onStartQuiz && (
+            <div className="mt-2.5 pt-2.5 sm:mt-3 sm:pt-3 border-t border-slate-100">
+              <div className="rounded-xl border border-indigo-200 bg-linear-to-br from-indigo-50 via-white to-violet-50 p-3 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="inline-flex items-center gap-1 rounded-md bg-indigo-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-700">
+                      <Sparkles className="h-3 w-3" />
+                      {message.quiz.subject}
+                    </span>
+                    <p className="mt-1 text-xs sm:text-sm font-bold text-slate-900 leading-snug">
+                      {message.quiz.title || `Quiz: ${message.quiz.topic}`}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-600">
+                      {message.quiz.questions.length} questions
+                      {message.quiz.difficulty
+                        ? ` • ${message.quiz.difficulty.replace("_", " ")}`
+                        : ""}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onStartQuiz(message.quiz!)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-3 py-2 text-xs font-semibold text-white shadow-xs transition-all cursor-pointer active:scale-99"
+                >
+                  <PlayCircle className="h-4 w-4" />
+                  <span>Start Interactive Quiz</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Key Points Section (if returned by backend) */}
           {message.keyPoints && message.keyPoints.length > 0 && (
