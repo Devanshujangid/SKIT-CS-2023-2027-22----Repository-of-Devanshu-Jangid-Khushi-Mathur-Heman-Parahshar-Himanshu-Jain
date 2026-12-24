@@ -288,7 +288,7 @@ class TestMultiWeekAggregationAccuracy(unittest.TestCase):
             {"id": "w3-2", "title": "Computer Networks: Routing", "description": "Duration: 1.5 hours", "scheduled_date": "2026-12-08", "is_completed": True},
             {"id": "w3-3", "title": "Operating Systems: File Systems", "description": "Duration: bad hours", "scheduled_date": "2026-12-09", "is_completed": False},
             {"id": "w3-4", "title": "Compiler Design: CodeGen", "description": "Duration: 2.0 hours", "scheduled_date": "2026-12-10", "is_completed": True},
-            {"id": "w3-5", "title": "Database Systems: Recovery", "description": "Duration: 1.0 hours", "scheduled_date": "2026-12-21", "is_completed": False},
+            {"id": "w3-5", "title": "Database Systems: Recovery", "description": "Duration: 1.0 hours", "scheduled_date": "2099-12-21", "is_completed": False},
         ]
 
         mock_db = MagicMock()
