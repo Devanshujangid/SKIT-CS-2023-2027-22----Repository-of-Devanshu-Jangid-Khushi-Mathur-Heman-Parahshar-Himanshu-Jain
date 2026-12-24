@@ -13,7 +13,13 @@ import {
 import { API_BASE_URL } from "@/lib/api";
 import ChatMessageBubble, { ChatMessage } from "@/components/assistant/ChatMessageBubble";
 import ChatInputField from "@/components/assistant/ChatInputField";
+import QuizModal from "@/components/QuizModal";
 import { detectAssistantVoiceCommand } from "@/lib/assistantVoiceCommands";
+import {
+  QuizData,
+  SAMPLE_WEAK_TOPIC_QUIZ,
+  extractQuizFromPayload,
+} from "@/lib/quizzes";
 
 interface AiAssistantDrawerProps {
   isOpen: boolean;
@@ -62,6 +68,7 @@ const INITIAL_MESSAGES: ChatMessage[] = [
 ];
 
 const QUICK_SUGGESTIONS = [
+  "Quiz me on my weak topics",
   "Explain Peterson's Solution",
   "How to recover missed OS session?",
   "Deadlock prevention vs avoidance",
@@ -73,6 +80,7 @@ export default function AiAssistantDrawer({ isOpen, onClose }: AiAssistantDrawer
   const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
   const [isLoading, setIsLoading] = useState(false);
   const [pendingSuggestion, setPendingSuggestion] = useState<string>("");
+  const [activeQuiz, setActiveQuiz] = useState<QuizData | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Auto-scroll to latest message
@@ -205,9 +213,18 @@ if (detectedCommand === "leaderboard") {
               const eventData = JSON.parse(dataStr);
               if (eventData.type === "content" && eventData.delta) {
                 accumulatedText += eventData.delta;
+                const streamingQuiz = extractQuizFromPayload(accumulatedText);
                 setMessages((prev) =>
                   prev.map((msg) =>
-                    msg.id === aiMessageId ? { ...msg, text: accumulatedText } : msg
+                    msg.id === aiMessageId
+                      ? {
+                          ...msg,
+                          text: streamingQuiz
+                            ? `I've generated a ${streamingQuiz.questions.length}-question diagnostic quiz on ${streamingQuiz.topic}. Click below to begin!`
+                            : accumulatedText,
+                          quiz: streamingQuiz ?? msg.quiz,
+                        }
+                      : msg
                   )
                 );
               } else if (eventData.type === "refusal") {
@@ -244,17 +261,37 @@ if (detectedCommand === "leaderboard") {
             }
           }
         }
+
+        // Final quiz JSON check once stream completes
+        const finalQuiz = extractQuizFromPayload(accumulatedText);
+        if (finalQuiz) {
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === aiMessageId
+                ? {
+                    ...msg,
+                    text: `I've generated a ${finalQuiz.questions.length}-question diagnostic quiz on ${finalQuiz.topic}. Click below to begin!`,
+                    quiz: finalQuiz,
+                  }
+                : msg
+            )
+          );
+        }
       } else {
         // Standard JSON response fallback
         const data = await response.json();
+        const detectedQuiz = extractQuizFromPayload(data);
 
         const aiMessage: ChatMessage = {
           id: `ai-${Date.now()}`,
           sender: "ai",
-          text: data.explanation || data.message || "Here is the explanation for your topic:",
-          keyPoints: Array.isArray(data.key_points) ? data.key_points : [],
+          text: detectedQuiz
+            ? `I've generated a ${detectedQuiz.questions.length}-question diagnostic quiz on ${detectedQuiz.topic}. Click below to begin!`
+            : data.explanation || data.message || "Here is the explanation for your topic:",
+          keyPoints: detectedQuiz ? [] : Array.isArray(data.key_points) ? data.key_points : [],
           followUpSuggestion: data.follow_up_suggestion || undefined,
           recommendations: Array.isArray(data.recommendations) ? data.recommendations : [],
+          quiz: detectedQuiz || undefined,
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         };
 
@@ -263,9 +300,22 @@ if (detectedCommand === "leaderboard") {
     } catch (err: unknown) {
       console.warn("API chat request failed, generating contextual fallback:", err);
 
+      const lower = query.toLowerCase();
+
+      if (lower.includes("quiz")) {
+        const quizMessage: ChatMessage = {
+          id: `ai-quiz-${Date.now()}`,
+          sender: "ai",
+          text: `The live AI service is currently offline, so I've prepared a ${SAMPLE_WEAK_TOPIC_QUIZ.questions.length}-question diagnostic quiz on ${SAMPLE_WEAK_TOPIC_QUIZ.topic}. Click below to begin!`,
+          quiz: SAMPLE_WEAK_TOPIC_QUIZ,
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        };
+        setMessages((prev) => [...prev, quizMessage]);
+        return;
+      }
+
       // Graceful offline fallback explanation so student experience is never broken
       let fallbackText = "I encountered a network issue contacting the live AI chat service. ";
-      const lower = query.toLowerCase();
 
       if (lower.includes("peterson")) {
         fallbackText += "Peterson's algorithm is a classical concurrent programming solution for mutual exclusion in two-process critical section problems. It guarantees Mutual Exclusion, Progress, and Bounded Waiting using a flag[2] array and shared turn variable.";
@@ -390,6 +440,7 @@ if (detectedCommand === "leaderboard") {
               message={msg}
               onSelectSuggestion={(suggestion) => handleSendMessage(suggestion)}
               onRetry={handleRetryLast}
+              onStartQuiz={(quiz) => setActiveQuiz(quiz)}
             />
           ))}
 
@@ -423,6 +474,13 @@ if (detectedCommand === "leaderboard") {
           />
         </div>
       </aside>
+
+      {/* Interactive Diagnostic Quiz Modal */}
+      <QuizModal
+        isOpen={Boolean(activeQuiz)}
+        quiz={activeQuiz}
+        onClose={() => setActiveQuiz(null)}
+      />
     </>
   );
 }

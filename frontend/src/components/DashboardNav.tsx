@@ -22,6 +22,7 @@ import {
   Trophy
 } from "lucide-react";
 import { API_BASE_URL } from "@/lib/api";
+import { OPEN_AI_ASSISTANT_EVENT } from "@/lib/quizzes";
 import AiAssistantDrawer from "@/components/AiAssistantDrawer";
 
 interface DashboardNavProps {
@@ -138,6 +139,13 @@ export default function DashboardNav({ showBackToDashboard = false }: DashboardN
   useEffect(() => {
     fetchLiveNotifications();
   }, [fetchLiveNotifications]);
+
+  // Allow dashboard widgets (e.g., Quiz Performance empty state) to open the AI Assistant drawer
+  useEffect(() => {
+    const handleOpenDrawer = () => setIsAiDrawerOpen(true);
+    window.addEventListener(OPEN_AI_ASSISTANT_EVENT, handleOpenDrawer);
+    return () => window.removeEventListener(OPEN_AI_ASSISTANT_EVENT, handleOpenDrawer);
+  }, []);
 
   // Close notifications dropdown on outside click
   useEffect(() => {
