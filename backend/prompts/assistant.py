@@ -166,41 +166,37 @@ class QuizOptionItem(BaseModel):
     text: str = Field(..., description="Option description")
 
 
+
 class QuizQuestionItem(BaseModel):
-    question_id: str = Field(..., description="Unique question identifier (e.g., 'q1', 'q2')")
-    question_text: str = Field(..., description="Clear, rigorous conceptual question text")
+    question_id: str = Field(..., description="Unique question identifier")
+    question_text: str = Field(..., description="Question text")
     options: List[str] = Field(
         ...,
         min_length=4,
         max_length=4,
-        description="Exactly 4 distinct choices labeled or ordered A, B, C, D"
+        description="Exactly 4 options in A, B, C, D order"
     )
     correct_option_index: int = Field(
         ...,
         ge=0,
         le=3,
-        description="Zero-based index of correct option (0=A, 1=B, 2=C, 3=D)"
+        description="0=A, 1=B, 2=C, 3=D"
     )
-    explanation: str = Field(
-        ...,
-        description="Detailed explanation of why correct option is right and common pitfalls"
-    )
-    tested_concept: str = Field(
-        ...,
-        description="Specific sub-concept or theoretical principle tested"
-    )
-    difficulty: Literal["easy", "medium", "hard"] = Field(
-        "medium",
-        description="Question difficulty"
-    )
+    topic: str = Field(..., min_length=1, description="Topic tested by this question")
+    explanation: str = Field(..., description="Explanation of the correct answer")
+    tested_concept: str = Field(..., description="Specific concept being tested")
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
 
     @field_validator("options")
     @classmethod
     def validate_unique_options(cls, opts: List[str]) -> List[str]:
-        cleaned = [o.strip() for o in opts if o.strip()]
-        if len(set(cleaned)) < 4:
-            raise ValueError("All 4 quiz options must be distinct and non-empty.")
+        cleaned = [option.strip() for option in opts]
+        if len(cleaned) != 4 or any(not option for option in cleaned):
+            raise ValueError("Exactly 4 non-empty options are required.")
+        if len(set(cleaned)) != 4:
+            raise ValueError("All 4 options must be distinct.")
         return cleaned
+
 
 
 class QuizOutputSchema(BaseModel):
@@ -226,6 +222,13 @@ class QuizOutputSchema(BaseModel):
         ...,
         description="Targeted study recommendation if score is below pass threshold"
     )
+
+    @model_validator(mode="after")
+    def validate_question_count(self) -> "QuizOutputSchema":
+        if len(self.questions) == 0:
+            raise ValueError("Quiz must contain at least one question.")
+        return self
+
 
 
 # --- 2.2 Topic Explanation Schemas ---
@@ -419,13 +422,19 @@ NON-NEGOTIABLE RULES FOR QUIZ GENERATION:
   "pass_threshold_percentage": number,
   "questions": [
     {
-      "question_id": string,
-      "question_text": string,
-      "options": [string, string, string, string],
-      "correct_option_index": 0 | 1 | 2 | 3,
-      "explanation": string,
-      "tested_concept": string,
-      "difficulty": "easy" | "medium" | "hard"
+      "question_id": "q1",
+      "question_text": "Question text",
+      "options": [
+    "Option A",
+    "Option B",
+    "Option C",
+    "Option D"
+  ],
+    "correct_option_index": 0,
+    "topic": "Process Synchronization",
+    "explanation": "Explanation",
+  "tested_concept": "Mutual Exclusion",
+  "difficulty": "medium"
     }
   ],
   "remedial_study_tip": string
