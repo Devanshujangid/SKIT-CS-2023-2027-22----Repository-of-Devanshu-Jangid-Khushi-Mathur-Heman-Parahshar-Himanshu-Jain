@@ -217,6 +217,100 @@ class TestWeakTopicsService(unittest.TestCase):
         self.assertEqual(flagged[0]["subject"], "Operating Systems")
         self.assertEqual(flagged[1]["subject"], "Database Systems")
 
+    def test_low_and_critical_quiz_scores_flag_completed_topics(self):
+        plan = dict(self.sample_plan)
+        plan["completed_task_ids"] = ["sess-mon-os", "sess-mon-db"]
+        plan["task_executions"] = {
+            "sess-mon-os": {"status": "completed", "actual_minutes": 90},
+            "sess-mon-db": {"status": "completed", "actual_minutes": 90, "quiz_score": 78},
+        }
+        quiz_scores = {
+            "Operating Systems::Process Synchronization": [30, 34],  # avg 32.0 (< 40% critical)
+        }
+
+        flagged = compute_weak_topics(plan, current_day_idx=1, quiz_scores=quiz_scores)
+        os_topic = next((t for t in flagged if t["subject"] == "Operating Systems"), None)
+        db_topic = next((t for t in flagged if t["subject"] == "Database Systems"), None)
+
+        self.assertIsNotNone(os_topic)
+        self.assertEqual(os_topic["severity"], "high")
+        self.assertEqual(os_topic["avg_quiz_score"], 32.0)
+        self.assertTrue(any("Low Quiz Score (32%)" in tag for tag in os_topic["explainability_tags"]))
+        self.assertIsNone(db_topic, "Passing quiz score (78%) on completed session must not be flagged")
+
+    def test_medium_quiz_score_between_40_and_60_sets_medium_severity(self):
+        plan = dict(self.sample_plan)
+        plan["completed_task_ids"] = ["sess-mon-db"]
+        plan["task_executions"] = {
+            "sess-mon-os": {"status": "completed", "actual_minutes": 90},
+            "sess-mon-db": {"status": "completed", "actual_minutes": 90, "quiz_score": 52},
+        }
+
+        flagged = compute_weak_topics(plan, current_day_idx=1)
+        db_topic = next((t for t in flagged if t["subject"] == "Database Systems"), None)
+        self.assertIsNotNone(db_topic)
+        self.assertEqual(db_topic["severity"], "medium")
+        self.assertEqual(db_topic["avg_quiz_score"], 52.0)
+        self.assertTrue(any("Low Quiz Score (52%)" in tag for tag in db_topic["explainability_tags"]))
+
+    def test_low_revision_frequency_and_stale_revision_flag_topic(self):
+        plan = dict(self.sample_plan)
+        plan["completed_task_ids"] = ["sess-mon-os", "sess-mon-db"]
+        plan["task_executions"] = {
+            "sess-mon-os": {"status": "completed", "actual_minutes": 90},
+            "sess-mon-db": {"status": "completed", "actual_minutes": 90},
+        }
+        revision_history = {
+            "Operating Systems::Process Synchronization": {
+                "revision_count": 1,
+                "days_since_last_revision": 10,
+            },
+            "Database Systems::Relational Algebra": {
+                "revision_count": 3,
+                "days_since_last_revision": 4,
+            },
+        }
+
+        flagged = compute_weak_topics(plan, current_day_idx=1, revision_history=revision_history)
+        os_topic = next((t for t in flagged if t["subject"] == "Operating Systems"), None)
+        db_topic = next((t for t in flagged if t["subject"] == "Database Systems"), None)
+
+        self.assertIsNotNone(os_topic)
+        self.assertEqual(os_topic["severity"], "medium")
+        self.assertEqual(os_topic["revision_count"], 1)
+        self.assertEqual(os_topic["days_since_last_revision"], 10)
+        self.assertTrue(any("Low Revision Frequency (1x)" in tag for tag in os_topic["explainability_tags"]))
+        self.assertTrue(any("Stale Revision (10d ago)" in tag for tag in os_topic["explainability_tags"]))
+        self.assertIsNone(db_topic, "Healthy revision frequency (3x, 4d ago) must not be flagged")
+
+    def test_zero_revisions_or_14_plus_days_escalates_to_high_severity_and_ranks_lower_quiz_first(self):
+        plan = dict(self.sample_plan)
+        plan["completed_task_ids"] = ["sess-mon-os", "sess-mon-db"]
+        plan["task_executions"] = {
+            "sess-mon-os": {"status": "completed", "actual_minutes": 90},
+            "sess-mon-db": {"status": "completed", "actual_minutes": 90},
+        }
+        quiz_scores = {
+            "Operating Systems::Process Synchronization": 35,
+            "Database Systems::Relational Algebra": 20,
+        }
+        revision_history = {
+            "Operating Systems::Process Synchronization": {"revision_count": 0, "days_since_last_revision": 15},
+            "Database Systems::Relational Algebra": {"revision_count": 0, "days_since_last_revision": 15},
+        }
+
+        flagged = compute_weak_topics(
+            plan,
+            current_day_idx=1,
+            quiz_scores=quiz_scores,
+            revision_history=revision_history,
+        )
+        self.assertEqual(len(flagged), 2)
+        self.assertEqual(flagged[0]["severity"], "high")
+        # Both have 0 missed sessions, high severity, 0m deficit -> lower quiz score (20%) ranks first
+        self.assertEqual(flagged[0]["subject"], "Database Systems")
+        self.assertEqual(flagged[1]["subject"], "Operating Systems")
+
 
 if __name__ == "__main__":
     unittest.main()
