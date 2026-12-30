@@ -302,6 +302,61 @@ class TestAdminEndpointsRBACIsolation(unittest.TestCase):
         self.assertTrue(res_patch.json()["success"])
         self.assertEqual(res_patch.json()["student"]["semester"], 6)
 
+    def test_admin_summary_rejects_student_with_403_and_allows_admin(self):
+        """GET /api/v1/admin/summary must reject students with 403 and allow admins."""
+        from main import app as main_app
+
+        main_client = TestClient(main_app)
+        try:
+            # 1. Unauthenticated -> 401/403
+            main_app.dependency_overrides.clear()
+            unauth_res = main_client.get("/api/v1/admin/summary")
+            self.assertIn(unauth_res.status_code, (401, 403))
+
+            # 2. Student token -> 403
+            main_app.dependency_overrides[verify_clerk_token] = lambda: {
+                "sub": "user_student_audit",
+                "email": "student@skit.ac.in",
+                "role": "student",
+            }
+            student_res = main_client.get("/api/v1/admin/summary")
+            self.assertEqual(student_res.status_code, 403)
+
+            # 3. Admin token -> 200
+            main_app.dependency_overrides[verify_clerk_token] = lambda: {
+                "sub": "user_admin_audit",
+                "email": "admin@skit.ac.in",
+                "role": "admin",
+            }
+            admin_res = main_client.get("/api/v1/admin/summary")
+            self.assertEqual(admin_res.status_code, 200)
+            self.assertIn("system_health", admin_res.json())
+        finally:
+            main_app.dependency_overrides.clear()
+
+    @patch("routes.notifications.get_db")
+    def test_batch_notification_dispatch_rejects_student_with_403(self, mock_get_db):
+        """POST /api/v1/notifications/dispatch-daily?batch=true must reject students with 403."""
+        from main import app as main_app
+
+        mock_db = MagicMock()
+        mock_db.table.return_value.select.return_value.eq.return_value.limit.return_value.execute.return_value = MagicMock(
+            data=[{"id": "uuid-student-1"}]
+        )
+        mock_get_db.return_value = mock_db
+
+        main_client = TestClient(main_app)
+        try:
+            main_app.dependency_overrides[verify_clerk_token] = lambda: {
+                "sub": "user_student_audit",
+                "email": "student@skit.ac.in",
+                "role": "student",
+            }
+            res = main_client.post("/api/v1/notifications/dispatch-daily?batch=true")
+            self.assertEqual(res.status_code, 403)
+        finally:
+            main_app.dependency_overrides.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

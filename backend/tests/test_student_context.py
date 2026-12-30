@@ -60,6 +60,7 @@ def test_missing_user_returns_safe_defaults(mock_db):
         "goal_status": "unknown",
         "upcoming_exams": None,
         "study_streak": None,
+        "monthly_trends": None,
     }
 
 
@@ -104,9 +105,9 @@ def test_calculates_consecutive_study_streak(mock_db):
     today = student_context.date.today()
 
     tasks = [
-        {"scheduled_date": (today - timedelta(days=2)).isoformat()},
-        {"scheduled_date": (today - timedelta(days=1)).isoformat()},
-        {"scheduled_date": today.isoformat()},
+        {"scheduled_date": (today - timedelta(days=2)).isoformat(), "is_completed": True},
+        {"scheduled_date": (today - timedelta(days=1)).isoformat(), "is_completed": True},
+        {"scheduled_date": today.isoformat(), "is_completed": True},
     ]
 
     setup_context_queries(
@@ -129,8 +130,8 @@ def test_yesterday_streak_continues_if_not_studied_today(mock_db):
     today = student_context.date.today()
 
     tasks = [
-        {"scheduled_date": (today - timedelta(days=2)).isoformat()},
-        {"scheduled_date": (today - timedelta(days=1)).isoformat()},
+        {"scheduled_date": (today - timedelta(days=2)).isoformat(), "is_completed": True},
+        {"scheduled_date": (today - timedelta(days=1)).isoformat(), "is_completed": True},
     ]
 
     setup_context_queries(
@@ -171,8 +172,8 @@ def test_future_tasks_are_ignored(mock_db):
     today = student_context.date.today()
 
     tasks = [
-        {"scheduled_date": today.isoformat()},
-        {"scheduled_date": (today + timedelta(days=1)).isoformat()},
+        {"scheduled_date": today.isoformat(), "is_completed": True},
+        {"scheduled_date": (today + timedelta(days=1)).isoformat(), "is_completed": True},
     ]
 
     setup_context_queries(
@@ -192,9 +193,9 @@ def test_duplicate_study_dates_count_once(mock_db):
     today = student_context.date.today()
 
     tasks = [
-        {"scheduled_date": today.isoformat()},
-        {"scheduled_date": today.isoformat()},
-        {"scheduled_date": today.isoformat()},
+        {"scheduled_date": today.isoformat(), "is_completed": True},
+        {"scheduled_date": today.isoformat(), "is_completed": True},
+        {"scheduled_date": today.isoformat(), "is_completed": True},
     ]
 
     setup_context_queries(
@@ -213,9 +214,9 @@ def test_invalid_and_missing_dates_are_ignored(mock_db):
     today = student_context.date.today()
 
     tasks = [
-        {"scheduled_date": today.isoformat()},
-        {"scheduled_date": "invalid-date"},
-        {"scheduled_date": None},
+        {"scheduled_date": today.isoformat(), "is_completed": True},
+        {"scheduled_date": "invalid-date", "is_completed": True},
+        {"scheduled_date": None, "is_completed": True},
     ]
 
     setup_context_queries(
