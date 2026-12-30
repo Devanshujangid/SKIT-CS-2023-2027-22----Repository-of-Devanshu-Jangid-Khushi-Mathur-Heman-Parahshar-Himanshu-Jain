@@ -247,6 +247,7 @@ class TestModule2AssistantPrompts(unittest.TestCase):
                         "D) Disabling hardware interrupts on the CPU"
                     ],
                     "correct_option_index": 2,
+                    "topic": "Process Synchronization",
                     "explanation": "Option C is correct. Both processes set their flag to true, but 'turn' can only hold one value at a time, ensuring Mutual Exclusion. Option A lacks mutual exclusion, Option B causes strict lockstep, and Option D is hardware-based, not Peterson's software solution.",
                     "tested_concept": "Mutual Exclusion Invariant in Peterson's Algorithm",
                     "difficulty": "medium"

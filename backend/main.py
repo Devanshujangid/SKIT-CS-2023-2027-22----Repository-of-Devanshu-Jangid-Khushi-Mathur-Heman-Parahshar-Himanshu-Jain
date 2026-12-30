@@ -30,6 +30,7 @@ from routes.analytics import (
     get_student_leaderboard_endpoint,
 )
 from routes.notifications import router as notifications_router
+from routes.quizzes import router as quizzes_router
 from routes.admin import (
     router as admin_router,
     subjects_public_router,
@@ -76,6 +77,7 @@ app.include_router(resources_router)
 app.include_router(admin_resources_router)
 app.include_router(analytics_router)
 app.include_router(notifications_router)
+app.include_router(quizzes_router)
 app.include_router(admin_router)
 app.include_router(subjects_public_router)
 
@@ -495,7 +497,7 @@ async def get_student_profile(
 # ============================================================
 
 @app.get("/api/v1/admin/summary")
-def get_admin_summary():
+def get_admin_summary(admin_data: dict = Depends(require_admin)):
     try:
         db = get_db()
         users_res = db.table("users").select("id", count="exact").execute()
